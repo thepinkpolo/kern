@@ -3,6 +3,18 @@ resolver = "2"
 members = [
     "crates/kernel-core",
     "crates/kernel-storage",
+    "crates/kernel-protocol",
+    "crates/kernel-security",
+    "crates/kernel-policy",
+    "crates/kernel-sdk",
+    "crates/kernel-audit",
+    "crates/kernel-project",
+    "crates/kernel-context",
+    "crates/kernel-coordination",
+    "crates/kernel-doctor",
+    "crates/kernel-mcp",
+    "crates/kernel-cli",
+    "crates/adapters/kernel-adapter-claude-code",
 ]
 
 [workspace.package]
@@ -17,6 +29,17 @@ rust-version = "1.89"
 [workspace.dependencies]
 kernel-core = { path = "crates/kernel-core", version = "0.1.0" }
 kernel-storage = { path = "crates/kernel-storage", version = "0.1.0" }
+kernel-protocol = { path = "crates/kernel-protocol", version = "0.1.0" }
+kernel-security = { path = "crates/kernel-security", version = "0.1.0" }
+kernel-policy = { path = "crates/kernel-policy", version = "0.1.0" }
+kernel-sdk = { path = "crates/kernel-sdk", version = "0.1.0" }
+kernel-audit = { path = "crates/kernel-audit", version = "0.1.0" }
+kernel-project = { path = "crates/kernel-project", version = "0.1.0" }
+kernel-context = { path = "crates/kernel-context", version = "0.1.0" }
+kernel-coordination = { path = "crates/kernel-coordination", version = "0.1.0" }
+kernel-doctor = { path = "crates/kernel-doctor", version = "0.1.0" }
+kernel-mcp = { path = "crates/kernel-mcp", version = "0.1.0" }
+kernel-adapter-claude-code = { path = "crates/adapters/kernel-adapter-claude-code", version = "0.1.0" }
 
 anyhow = "1.0"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
@@ -32,7 +55,6 @@ serde_json = "1.0"
 sha2 = "0.10"
 tempfile = "3.27"
 thiserror = "2.0"
-tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "io-std", "io-util", "sync", "time", "signal"] }
 toml = "1.2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

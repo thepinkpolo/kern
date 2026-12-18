@@ -1,0 +1,22 @@
+﻿[package]
+name = "kernel-doctor"
+description = "Read-only diagnostics for harnesses, hooks, knowledge freshness, policies, locks and configuration."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+kernel-core = { path = "../kernel-core", version = "0.1.0" }
+kernel-storage = { path = "../kernel-storage", version = "0.1.0" }
+kernel-protocol = { path = "../kernel-protocol", version = "0.1.0" }
+kernel-policy = { path = "../kernel-policy", version = "0.1.0" }
+kernel-sdk = { path = "../kernel-sdk", version = "0.1.0" }
+kernel-security = { path = "../kernel-security", version = "0.1.0" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

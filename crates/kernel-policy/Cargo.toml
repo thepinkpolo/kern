@@ -1,0 +1,18 @@
+﻿[package]
+name = "kernel-policy"
+description = "Deterministic policy engine for protected paths, commands, dependencies and project rules."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+kernel-core = { path = "../kernel-core", version = "0.1.0" }
+globset = { workspace = true }
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+

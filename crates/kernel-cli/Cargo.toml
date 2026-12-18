@@ -1,0 +1,29 @@
+﻿[package]
+name = "kernel-cli"
+description = "The kernel command line interface."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+kernel-core = { path = "../kernel-core", version = "0.1.0" }
+kernel-storage = { path = "../kernel-storage", version = "0.1.0" }
+kernel-protocol = { path = "../kernel-protocol", version = "0.1.0" }
+kernel-security = { path = "../kernel-security", version = "0.1.0" }
+kernel-policy = { path = "../kernel-policy", version = "0.1.0" }
+kernel-sdk = { path = "../kernel-sdk", version = "0.1.0" }
+kernel-audit = { path = "../kernel-audit", version = "0.1.0" }
+kernel-project = { path = "../kernel-project", version = "0.1.0" }
+kernel-context = { path = "../kernel-context", version = "0.1.0" }
+kernel-coordination = { path = "../kernel-coordination", version = "0.1.0" }
+kernel-doctor = { path = "../kernel-doctor", version = "0.1.0" }
+kernel-mcp = { path = "../kernel-mcp", version = "0.1.0" }
+kernel-adapter-claude-code = { path = "../adapters/kernel-adapter-claude-code", version = "0.1.0" }
+clap = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
