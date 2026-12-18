@@ -93,8 +93,11 @@ impl Store {
         Ok(out)
     }
 
-    /// Aggregate usage. `net_estimated_tokens_saved` deducts KERNEL's own
-    /// overhead (estimated at 4 bytes per token) from estimated savings.
+    /// Aggregate usage. Each event's `estimated_tokens_saved` is already an
+    /// estimate net of KERNEL's own framing overhead (see `kernel-context`), so
+    /// `net_estimated_tokens_saved` sums those net estimates without deducting
+    /// overhead a second time. `overhead_bytes` is reported separately for
+    /// transparency.
     pub fn usage_summary(&self, since: Option<&str>) -> Result<UsageSummary> {
         let mut summary = UsageSummary::default();
         let row = if let Some(since) = since {
@@ -141,8 +144,7 @@ impl Store {
         if let Some(row) = row {
             summary = row;
         }
-        let overhead_tokens = summary.overhead_bytes / 4;
-        summary.net_estimated_tokens_saved = summary.estimated_tokens_saved - overhead_tokens;
+        summary.net_estimated_tokens_saved = summary.estimated_tokens_saved;
         Ok(summary)
     }
 
@@ -192,8 +194,9 @@ mod tests {
         assert_eq!(summary.estimated_tokens_saved, 800);
         assert_eq!(summary.bytes_returned, 4200);
         assert_eq!(summary.overhead_bytes, 450);
-        // 800 estimated saved - (450/4 = 112) overhead tokens
-        assert_eq!(summary.net_estimated_tokens_saved, 688);
+        // Per-event saved estimates are already net of overhead; summing must
+        // not subtract overhead a second time.
+        assert_eq!(summary.net_estimated_tokens_saved, 800);
         let events = store.list_usage(None, 10).unwrap();
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].operation, "hook.pre_tool_use");

@@ -28,12 +28,19 @@ pub use checkpoint::{
     CheckpointCreateOptions, CheckpointFile, CheckpointManifest, CheckpointSummary, RestoreAction,
     RestoreEntry, RestorePreview, RestoreResult,
 };
-pub use export::{export_markdown, render_all, render_section, ExportSection};
+pub use export::{
+    export_markdown, export_markdown_with_redactor, render_all, render_all_with_redactor,
+    render_section, render_section_with_redactor, ExportSection,
+};
 pub use gitinfo::{read_git_summary, GitSummary};
 pub use init::{
-    initialize_project, rebuild_knowledge, refresh_project, InitOptions, InitReport, RefreshReport,
+    initialize_project, rebuild_knowledge, rebuild_knowledge_with_redactor, refresh_project,
+    refresh_project_with_redactor, InitOptions, InitReport, RefreshReport,
 };
-pub use reconstruction::{derive_file_knowledge, derive_global_knowledge};
+pub use reconstruction::{
+    derive_file_knowledge, derive_file_knowledge_with, derive_global_knowledge,
+    derive_global_knowledge_with, GAP_TAG, GLOBAL_TAG,
+};
 pub use scan::{
     categorize_file, diff_files, language_for_path, scan_project, ScanOutput, ScannedFile,
 };

@@ -37,45 +37,86 @@ impl Store {
             ));
         }
         let now = now_rfc3339();
-        if let Some(external_id) = input
+        let external_id = input
             .external_id
             .as_deref()
-            .filter(|v| !v.trim().is_empty())
-        {
-            if let Some(existing) = self.find_session_by_external(harness, external_id)? {
-                self.conn
-                    .execute(
-                        "UPDATE sessions SET status = 'active', ended_at = NULL, last_seen_at = ?2,
-                            name = COALESCE(?3, name),
-                            working_dir = COALESCE(?4, working_dir),
-                            worktree = COALESCE(?5, worktree),
-                            metadata = CASE WHEN ?6 = '{}' THEN metadata ELSE ?6 END
-                         WHERE id = ?1",
-                        params![
-                            existing.id,
-                            now,
-                            input.name,
-                            input.working_dir,
-                            input.worktree,
-                            serde_json::to_string(&input.metadata)?,
-                        ],
-                    )
-                    .map_err(map_sqlite)?;
-                return self
-                    .get_session(&existing.id)?
-                    .ok_or_else(|| KernelError::Storage("resumed session disappeared".into()));
-            }
-        }
-        let id = new_id("ses");
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
         let metadata = serde_json::to_string(&input.metadata)?;
+
+        let resume = |id: &str| -> Result<Session> {
+            self.conn
+                .execute(
+                    "UPDATE sessions SET status = 'active', ended_at = NULL, last_seen_at = ?2,
+                        name = COALESCE(?3, name),
+                        working_dir = COALESCE(?4, working_dir),
+                        worktree = COALESCE(?5, worktree),
+                        metadata = CASE WHEN ?6 = '{}' THEN metadata ELSE ?6 END
+                     WHERE id = ?1",
+                    params![
+                        id,
+                        now,
+                        input.name,
+                        input.working_dir,
+                        input.worktree,
+                        metadata,
+                    ],
+                )
+                .map_err(map_sqlite)?;
+            self.get_session(id)?
+                .ok_or_else(|| KernelError::Storage("resumed session disappeared".into()))
+        };
+
+        if let Some(external_id) = external_id {
+            if let Some(existing) = self.find_session_by_external(harness, external_id)? {
+                return resume(&existing.id);
+            }
+            // Atomic insert-if-absent: SQLite serializes writers, so two
+            // concurrent hooks for a new external session cannot both insert.
+            let id = new_id("ses");
+            let inserted = self
+                .conn
+                .execute(
+                    "INSERT INTO sessions (id, harness, external_id, name, working_dir, worktree, status, metadata, started_at, last_seen_at, ended_at)
+                     SELECT ?1,?2,?3,?4,?5,?6,'active',?7,?8,?8,NULL
+                     WHERE NOT EXISTS (
+                         SELECT 1 FROM sessions WHERE harness = ?2 AND external_id = ?3
+                     )",
+                    params![
+                        id,
+                        harness,
+                        external_id,
+                        input.name,
+                        input.working_dir,
+                        input.worktree,
+                        metadata,
+                        now,
+                    ],
+                )
+                .map_err(map_sqlite)?;
+            if inserted == 1 {
+                return self
+                    .get_session(&id)?
+                    .ok_or_else(|| KernelError::Storage("inserted session disappeared".into()));
+            }
+            let existing = self
+                .find_session_by_external(harness, external_id)?
+                .ok_or_else(|| {
+                    KernelError::Storage(
+                        "session registration raced but no existing session was found".into(),
+                    )
+                })?;
+            return resume(&existing.id);
+        }
+
+        let id = new_id("ses");
         self.conn
             .execute(
                 "INSERT INTO sessions (id, harness, external_id, name, working_dir, worktree, status, metadata, started_at, last_seen_at, ended_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,'active',?7,?8,?8,NULL)",
+                 VALUES (?1,?2,NULL,?3,?4,?5,'active',?6,?7,?7,NULL)",
                 params![
                     id,
                     harness,
-                    input.external_id.as_deref().map(str::trim).filter(|v| !v.is_empty()),
                     input.name,
                     input.working_dir,
                     input.worktree,
@@ -233,6 +274,36 @@ mod tests {
         assert!(!store.end_session(&first.id).unwrap());
         assert!(store.list_sessions(true, 10).unwrap().is_empty());
         assert_eq!(store.list_sessions(false, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn concurrent_registration_of_same_external_id_creates_one_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("kernel.db");
+        let _store = Store::open(&db_path).unwrap();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let db_path = db_path.clone();
+            let barrier = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                let store = Store::open(&db_path).unwrap();
+                let mut input = NewSession::new("claude-code");
+                input.external_id = Some("ext-race".to_string());
+                barrier.wait();
+                store.register_session(&input).unwrap().id
+            }));
+        }
+        let ids: std::collections::HashSet<String> =
+            handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(ids.len(), 1, "concurrent hooks must share one session row");
+        let store = Store::open(&db_path).unwrap();
+        let sessions = store.list_sessions(false, 100).unwrap();
+        let matching: Vec<_> = sessions
+            .iter()
+            .filter(|s| s.external_id.as_deref() == Some("ext-race"))
+            .collect();
+        assert_eq!(matching.len(), 1);
     }
 
     #[test]

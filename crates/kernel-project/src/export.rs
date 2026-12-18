@@ -5,6 +5,7 @@
 //! state (apart from the `exported_at` timestamp in `knowledge.json`).
 
 use std::fs;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -13,7 +14,7 @@ use kernel_core::ids::now_rfc3339;
 use kernel_core::models::{KnowledgeEntry, TaskStatus};
 use kernel_core::paths::ProjectPaths;
 use kernel_core::provenance::{KnowledgeKind, Provenance};
-use kernel_core::Result;
+use kernel_core::{KernelError, Result};
 use kernel_security::Redactor;
 
 use kernel_storage::{KnowledgeFilter, Store, TaskFilter};
@@ -76,32 +77,57 @@ impl ExportSection {
     }
 }
 
-/// Render one Markdown section from the authoritative store.
+/// Render one Markdown section from the authoritative store using built-in
+/// redaction rules.
 pub fn render_section(
     store: &Store,
     config: &ProjectConfig,
     section: ExportSection,
 ) -> Result<String> {
+    render_section_with_redactor(store, config, section, &Redactor::new())
+}
+
+/// Render one Markdown section using a caller-supplied redactor (for example
+/// one configured with machine-level extra secret patterns).
+pub fn render_section_with_redactor(
+    store: &Store,
+    config: &ProjectConfig,
+    section: ExportSection,
+    redactor: &Redactor,
+) -> Result<String> {
     match section {
-        ExportSection::Overview => render_overview(store, config),
-        ExportSection::Architecture => render_architecture(store),
-        ExportSection::Decisions => render_decisions(store),
-        ExportSection::Status => render_status(store),
-        ExportSection::Knowledge => render_knowledge(store),
-        ExportSection::Policies => render_policies(config),
+        ExportSection::Overview => render_overview(store, config, redactor),
+        ExportSection::Architecture => render_architecture(store, redactor),
+        ExportSection::Decisions => render_decisions(store, redactor),
+        ExportSection::Status => render_status(store, redactor),
+        ExportSection::Knowledge => render_knowledge(store, redactor),
+        ExportSection::Policies => render_policies(config, redactor),
     }
 }
 
 /// Render every exported section in [`ExportSection::ALL`] order.
 pub fn render_all(store: &Store, config: &ProjectConfig) -> Result<Vec<(ExportSection, String)>> {
+    render_all_with_redactor(store, config, &Redactor::new())
+}
+
+/// Render every exported section using a caller-supplied redactor.
+pub fn render_all_with_redactor(
+    store: &Store,
+    config: &ProjectConfig,
+    redactor: &Redactor,
+) -> Result<Vec<(ExportSection, String)>> {
     let mut rendered = Vec::with_capacity(ExportSection::ALL.len());
     for section in ExportSection::ALL {
-        rendered.push((section, render_section(store, config, section)?));
+        rendered.push((
+            section,
+            render_section_with_redactor(store, config, section, redactor)?,
+        ));
     }
     Ok(rendered)
 }
 
-/// Write all Markdown sections plus `knowledge.json` into `.kernel/exports/`.
+/// Write all Markdown sections plus `knowledge.json` into `.kernel/exports/`
+/// using built-in redaction rules.
 ///
 /// Returns the sorted list of file names written.
 pub fn export_markdown(
@@ -109,18 +135,47 @@ pub fn export_markdown(
     store: &Store,
     config: &ProjectConfig,
 ) -> Result<Vec<String>> {
+    export_markdown_with_redactor(project, store, config, &Redactor::new())
+}
+
+/// Write all export files using a caller-supplied redactor. Each file is
+/// written to a temporary sibling and atomically renamed into place.
+pub fn export_markdown_with_redactor(
+    project: &ProjectPaths,
+    store: &Store,
+    config: &ProjectConfig,
+    redactor: &Redactor,
+) -> Result<Vec<String>> {
     fs::create_dir_all(&project.exports_dir)?;
     let mut written = Vec::new();
-    for (section, text) in render_all(store, config)? {
+    for (section, text) in render_all_with_redactor(store, config, redactor)? {
         let filename = section.filename().to_string();
-        fs::write(project.exports_dir.join(&filename), text)?;
+        write_atomic(&project.exports_dir.join(&filename), &text)?;
         written.push(filename);
     }
-    let json = render_knowledge_json(project, store, config)?;
-    fs::write(project.exports_dir.join("knowledge.json"), json)?;
+    let json = render_knowledge_json(project, store, config, redactor)?;
+    write_atomic(&project.exports_dir.join("knowledge.json"), &json)?;
     written.push("knowledge.json".to_string());
     written.sort();
     Ok(written)
+}
+
+fn write_atomic(path: &Path, contents: &str) -> Result<()> {
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "export".to_string());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let tmp = path.with_file_name(format!(".{file_name}.tmp-{}-{nanos}", std::process::id()));
+    fs::write(&tmp, contents)?;
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(KernelError::Io(err));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -142,15 +197,15 @@ fn render_knowledge_json(
     project: &ProjectPaths,
     store: &Store,
     config: &ProjectConfig,
+    redactor: &Redactor,
 ) -> Result<String> {
-    let redactor = Redactor::new();
     let mut knowledge = sorted_knowledge(store)?;
     for entry in &mut knowledge {
-        redact_entry(&redactor, entry);
+        redact_entry(redactor, entry);
     }
     let project_id = store
         .get_meta("project_id")?
-        .map(|id| redact(&redactor, &id));
+        .map(|id| redact(redactor, &id));
     let project_name = store
         .get_meta("project_name")?
         .filter(|name| !name.trim().is_empty())
@@ -160,8 +215,8 @@ fn render_knowledge_json(
         exported_at: now_rfc3339(),
         project: KnowledgeExportProject {
             project_id,
-            name: redact(&redactor, &project_name),
-            description: redact(&redactor, config.project.description.trim()),
+            name: redact(redactor, &project_name),
+            description: redact(redactor, config.project.description.trim()),
         },
         knowledge,
     };
@@ -300,8 +355,7 @@ fn render_entry_content(entry: &KnowledgeEntry, redactor: &Redactor) -> String {
     }
 }
 
-fn render_overview(store: &Store, config: &ProjectConfig) -> Result<String> {
-    let redactor = Redactor::new();
+fn render_overview(store: &Store, config: &ProjectConfig, redactor: &Redactor) -> Result<String> {
     let mut out = header(ExportSection::Overview);
     let counts = store.knowledge_counts()?;
     let indexed_files = store.count_indexed_files()?;
@@ -331,19 +385,19 @@ fn render_overview(store: &Store, config: &ProjectConfig) -> Result<String> {
     let description = config.project.description.trim();
 
     out.push_str("## Project\n\n");
-    out.push_str(&format!("- Name: {}\n", redact(&redactor, &project_name)));
+    out.push_str(&format!("- Name: {}\n", redact(redactor, &project_name)));
     out.push_str(&format!(
         "- Description: {}\n",
         if description.is_empty() {
             "(none recorded)".to_string()
         } else {
-            redact(&redactor, description)
+            redact(redactor, description)
         }
     ));
     if let Some(project_id) = store.get_meta("project_id")? {
         out.push_str(&format!(
             "- Project ID: `{}`\n",
-            redact(&redactor, &project_id)
+            redact(redactor, &project_id)
         ));
     }
     if let Some(created_at) = store.get_meta("created_at")? {
@@ -381,10 +435,10 @@ fn render_overview(store: &Store, config: &ProjectConfig) -> Result<String> {
     } else {
         for gap in gaps {
             let stale = if gap.stale { " (stale)" } else { "" };
-            let content = render_entry_content(gap, &redactor).replace('\n', " ");
+            let content = render_entry_content(gap, redactor).replace('\n', " ");
             out.push_str(&format!(
                 "- **{}**{}: {}\n",
-                redact(&redactor, &gap.title),
+                redact(redactor, &gap.title),
                 stale,
                 content
             ));
@@ -393,8 +447,7 @@ fn render_overview(store: &Store, config: &ProjectConfig) -> Result<String> {
     Ok(out)
 }
 
-fn render_architecture(store: &Store) -> Result<String> {
-    let redactor = Redactor::new();
+fn render_architecture(store: &Store, redactor: &Redactor) -> Result<String> {
     let mut out = header(ExportSection::Architecture);
     let entries = sorted_knowledge(store)?;
     let selected: Vec<&KnowledgeEntry> = entries
@@ -414,13 +467,12 @@ fn render_architecture(store: &Store) -> Result<String> {
         return Ok(out);
     }
     for entry in selected {
-        out.push_str(&render_entry(entry, &redactor, "##"));
+        out.push_str(&render_entry(entry, redactor, "##"));
     }
     Ok(out)
 }
 
-fn render_decisions(store: &Store) -> Result<String> {
-    let redactor = Redactor::new();
+fn render_decisions(store: &Store, redactor: &Redactor) -> Result<String> {
     let mut out = header(ExportSection::Decisions);
     let entries = sorted_knowledge(store)?;
     let selected: Vec<&KnowledgeEntry> = entries
@@ -439,13 +491,12 @@ fn render_decisions(store: &Store) -> Result<String> {
         return Ok(out);
     }
     for entry in selected {
-        out.push_str(&render_entry(entry, &redactor, "##"));
+        out.push_str(&render_entry(entry, redactor, "##"));
     }
     Ok(out)
 }
 
-fn render_status(store: &Store) -> Result<String> {
-    let redactor = Redactor::new();
+fn render_status(store: &Store, redactor: &Redactor) -> Result<String> {
     let mut out = header(ExportSection::Status);
     let entries = sorted_knowledge(store)?;
 
@@ -458,7 +509,7 @@ fn render_status(store: &Store) -> Result<String> {
         out.push_str("No status entries recorded yet.\n");
     } else {
         for entry in status_entries {
-            out.push_str(&render_entry(entry, &redactor, "###"));
+            out.push_str(&render_entry(entry, redactor, "###"));
         }
     }
 
@@ -471,12 +522,12 @@ fn render_status(store: &Store) -> Result<String> {
             let name = session
                 .name
                 .as_deref()
-                .map(|name| format!(" \u{2014} {}", redact(&redactor, name)))
+                .map(|name| format!(" \u{2014} {}", redact(redactor, name)))
                 .unwrap_or_default();
             out.push_str(&format!(
                 "- `{}` ({}){} \u{2014} last seen {}\n",
                 session.id,
-                redact(&redactor, &session.harness),
+                redact(redactor, &session.harness),
                 name,
                 session.last_seen_at
             ));
@@ -514,7 +565,7 @@ fn render_status(store: &Store) -> Result<String> {
             out.push_str(&format!(
                 "- [{}] {} \u{2014} priority: {}{} (id: `{}`)\n",
                 task.status.as_str(),
-                redact(&redactor, &task.title),
+                redact(redactor, &task.title),
                 task.priority.as_str(),
                 owner,
                 task.id
@@ -530,7 +581,7 @@ fn render_status(store: &Store) -> Result<String> {
         for failure in &failures {
             out.push_str(&format!(
                 "- `{}` \u{2014} {} occurrence(s), last seen {} (signature: `{}`)\n",
-                redact(&redactor, &failure.command),
+                redact(redactor, &failure.command),
                 failure.count,
                 failure.last_seen,
                 failure.signature
@@ -544,8 +595,7 @@ fn render_status(store: &Store) -> Result<String> {
     Ok(out)
 }
 
-fn render_knowledge(store: &Store) -> Result<String> {
-    let redactor = Redactor::new();
+fn render_knowledge(store: &Store, redactor: &Redactor) -> Result<String> {
     let mut out = header(ExportSection::Knowledge);
     let entries = sorted_knowledge(store)?;
     if entries.is_empty() {
@@ -560,14 +610,13 @@ fn render_knowledge(store: &Store) -> Result<String> {
         }
         out.push_str(&format!("## {} ({})\n\n", kind.as_str(), group.len()));
         for entry in group {
-            out.push_str(&render_entry(entry, &redactor, "###"));
+            out.push_str(&render_entry(entry, redactor, "###"));
         }
     }
     Ok(out)
 }
 
-fn render_policies(config: &ProjectConfig) -> Result<String> {
-    let redactor = Redactor::new();
+fn render_policies(config: &ProjectConfig, redactor: &Redactor) -> Result<String> {
     let mut out = header(ExportSection::Policies);
     out.push_str(
         "> Policies are deterministic configuration from `.kernel/config.toml`. KERNEL evaluates them \
@@ -581,7 +630,7 @@ fn render_policies(config: &ProjectConfig) -> Result<String> {
             out.push_str(&format!("{empty_note}\n\n"));
         } else {
             for item in items {
-                out.push_str(&format!("- `{}`\n", redact(&redactor, item)));
+                out.push_str(&format!("- `{}`\n", redact(redactor, item)));
             }
             out.push('\n');
         }
@@ -617,11 +666,11 @@ fn render_policies(config: &ProjectConfig) -> Result<String> {
         for rule in rules {
             out.push_str(&format!(
                 "- `{}` \u{2014} action: `{}`, target: `{}`, effect: `{}`: {}\n",
-                redact(&redactor, &rule.id),
-                redact(&redactor, &rule.action),
-                redact(&redactor, &rule.target),
-                redact(&redactor, &rule.effect),
-                redact(&redactor, &rule.description)
+                redact(redactor, &rule.id),
+                redact(redactor, &rule.action),
+                redact(redactor, &rule.target),
+                redact(redactor, &rule.effect),
+                redact(redactor, &rule.description)
             ));
         }
     }

@@ -33,8 +33,9 @@ use kernel_storage::{KnowledgeFilter, Store};
 
 use crate::export;
 use crate::gitinfo::{read_git_summary, GitSummary};
-use crate::reconstruction::{derive_file_knowledge, derive_global_knowledge, GLOBAL_TAG};
+use crate::reconstruction::{derive_file_knowledge_with, derive_global_knowledge_with, GLOBAL_TAG};
 use crate::scan::{diff_files, scan_project};
+use kernel_security::Redactor;
 
 /// Options for [`initialize_project`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -107,6 +108,8 @@ pub fn initialize_project(
         return Err(KernelError::ProjectNotFound(project.root.clone()));
     }
     global.validate()?;
+    let redactor =
+        Redactor::from_settings(global.redaction.enabled, &global.redaction.extra_patterns)?;
 
     let name = options
         .name
@@ -159,20 +162,21 @@ pub fn initialize_project(
         &kernel_storage::SCHEMA_VERSION.to_string(),
     )?;
 
-    let (files_indexed, files_skipped, knowledge_created, unknown_gaps, exports) =
-        if options.no_index {
-            let exports = export::export_markdown(project, &store, &config)?;
-            (0, 0, 0, 0, exports)
-        } else {
-            let outcome = refresh_inner(project, &config, &mut store, false, None)?;
-            (
-                outcome.report.files_indexed_total,
-                outcome.report.files_skipped,
-                outcome.report.knowledge_created,
-                outcome.unknown_gaps,
-                outcome.report.exports,
-            )
-        };
+    let (files_indexed, files_skipped, knowledge_created, unknown_gaps, exports) = if options
+        .no_index
+    {
+        let exports = export::export_markdown_with_redactor(project, &store, &config, &redactor)?;
+        (0, 0, 0, 0, exports)
+    } else {
+        let outcome = refresh_inner(project, &config, &mut store, false, None, &redactor)?;
+        (
+            outcome.report.files_indexed_total,
+            outcome.report.files_skipped,
+            outcome.report.knowledge_created,
+            outcome.unknown_gaps,
+            outcome.report.exports,
+        )
+    };
 
     store.append_audit(&NewAudit::info(
         "project.init",
@@ -186,9 +190,13 @@ pub fn initialize_project(
         }),
     ))?;
 
-    let mut registry = Registry::load(&kernels.registry())?;
-    registry.register(&project_id, &name, &project.root, Some(&created_at));
-    registry.register_in_home(kernels)?;
+    Registry::register_project_in_home(
+        kernels,
+        &project_id,
+        &name,
+        &project.root,
+        Some(&created_at),
+    )?;
 
     let git = read_git_summary(&project.root).ok().flatten();
     store.close()?;
@@ -218,7 +226,26 @@ pub fn refresh_project(
     config: &ProjectConfig,
     store: &mut Store,
 ) -> Result<RefreshReport> {
-    Ok(refresh_inner(project, config, store, false, Some("project.refresh"))?.report)
+    refresh_project_with_redactor(project, config, store, &Redactor::new())
+}
+
+/// Incrementally refresh using a caller-supplied redactor (for example one
+/// configured with machine-level extra secret patterns).
+pub fn refresh_project_with_redactor(
+    project: &ProjectPaths,
+    config: &ProjectConfig,
+    store: &mut Store,
+    redactor: &Redactor,
+) -> Result<RefreshReport> {
+    Ok(refresh_inner(
+        project,
+        config,
+        store,
+        false,
+        Some("project.refresh"),
+        redactor,
+    )?
+    .report)
 }
 
 /// Re-derive all file-level and global knowledge from the current project
@@ -230,12 +257,23 @@ pub fn rebuild_knowledge(
     config: &ProjectConfig,
     store: &mut Store,
 ) -> Result<RefreshReport> {
+    rebuild_knowledge_with_redactor(project, config, store, &Redactor::new())
+}
+
+/// Re-derive all knowledge using a caller-supplied redactor.
+pub fn rebuild_knowledge_with_redactor(
+    project: &ProjectPaths,
+    config: &ProjectConfig,
+    store: &mut Store,
+    redactor: &Redactor,
+) -> Result<RefreshReport> {
     Ok(refresh_inner(
         project,
         config,
         store,
         true,
         Some("project.rebuild_knowledge"),
+        redactor,
     )?
     .report)
 }
@@ -246,6 +284,7 @@ fn refresh_inner(
     store: &mut Store,
     force_knowledge: bool,
     audit_action: Option<&str>,
+    redactor: &Redactor,
 ) -> Result<RefreshOutcome> {
     if !project.is_initialized() {
         return Err(KernelError::NotInitialized(project.root.clone()));
@@ -255,65 +294,97 @@ fn refresh_inner(
     let scan = scan_project(project, config)?;
     let existing = store.list_indexed_files()?;
     let diff = diff_files(&scan.files, &existing);
-
-    let mut added = 0usize;
-    let mut updated = 0usize;
-    let mut knowledge_created = 0usize;
-    let mut unknown_gaps = 0usize;
-
-    // New files.
-    for file in &diff.new_files {
-        store.upsert_indexed_file(&file.to_file_to_index())?;
-        added += 1;
-        let derived = derive_file_knowledge(&file.path, &file.content);
-        let (inserted, gaps) = insert_entries(store, &derived)?;
-        knowledge_created += inserted;
-        unknown_gaps += gaps;
-    }
-
-    // Changed files: remove every previously derived entry for the path
-    // (including previous unreadable-manifest gaps) and re-derive.
-    for (file, _previous) in &diff.changed_files {
-        store.upsert_indexed_file(&file.to_file_to_index())?;
-        updated += 1;
-        remove_derived_for_path(store, &file.path)?;
-        let derived = derive_file_knowledge(&file.path, &file.content);
-        let (inserted, gaps) = insert_entries(store, &derived)?;
-        knowledge_created += inserted;
-        unknown_gaps += gaps;
-    }
-
-    // Unchanged files: only touched by a full knowledge rebuild.
     let unchanged = diff.unchanged_files.len();
-    if force_knowledge {
-        for (file, _previous) in &diff.unchanged_files {
-            store.upsert_indexed_file(&file.to_file_to_index())?;
-            remove_derived_for_path(store, &file.path)?;
-            let derived = derive_file_knowledge(&file.path, &file.content);
-            let (inserted, gaps) = insert_entries(store, &derived)?;
-            knowledge_created += inserted;
-            unknown_gaps += gaps;
-        }
-    }
-
-    // Removed files: keep their derived knowledge as stale so gaps stay visible.
     let now = now_rfc3339();
-    let mut stale_entries_marked = 0usize;
-    for path in &diff.removed_paths {
-        stale_entries_marked += store.mark_stale_by_source_path(path, &now)?;
-    }
-    let keep: HashSet<String> = scan.files.iter().map(|file| file.path.clone()).collect();
-    let pruned = store.prune_indexed_files(&keep)?;
-    let removed = pruned.len();
 
-    // Rebuild global derived entries idempotently.
-    clear_global_derived(store)?;
-    let global_entries = derive_global_knowledge(project, config, &scan.files);
-    let (global_inserted, global_gaps) = insert_entries(store, &global_entries)?;
-    knowledge_created += global_inserted;
-    unknown_gaps += global_gaps;
+    // Apply every database mutation for this refresh inside one immediate
+    // transaction: a crash or error cannot leave a half-updated index.
+    let (added, updated, removed, stale_entries_marked, knowledge_created, unknown_gaps) = store
+        .with_immediate_transaction(|store| {
+            let mut added = 0usize;
+            let mut updated = 0usize;
+            let mut knowledge_created = 0usize;
+            let mut unknown_gaps = 0usize;
 
-    let exports = export::export_markdown(project, store, config)?;
+            // New files.
+            for file in &diff.new_files {
+                store.upsert_indexed_file(&file.to_file_to_index())?;
+                added += 1;
+                let derived = derive_file_knowledge_with(&file.path, &file.content, redactor);
+                let (inserted, gaps) = insert_entries(store, &derived)?;
+                knowledge_created += inserted;
+                unknown_gaps += gaps;
+            }
+
+            // Changed files: remove every previously derived entry for the path
+            // (including previous unreadable-manifest gaps) and re-derive.
+            for (file, _previous) in &diff.changed_files {
+                store.upsert_indexed_file(&file.to_file_to_index())?;
+                updated += 1;
+                remove_derived_for_path(store, &file.path)?;
+                let derived = derive_file_knowledge_with(&file.path, &file.content, redactor);
+                let (inserted, gaps) = insert_entries(store, &derived)?;
+                knowledge_created += inserted;
+                unknown_gaps += gaps;
+            }
+
+            // Unchanged files: only touched by a full knowledge rebuild.
+            if force_knowledge {
+                for (file, _previous) in &diff.unchanged_files {
+                    store.upsert_indexed_file(&file.to_file_to_index())?;
+                    remove_derived_for_path(store, &file.path)?;
+                    let derived = derive_file_knowledge_with(&file.path, &file.content, redactor);
+                    let (inserted, gaps) = insert_entries(store, &derived)?;
+                    knowledge_created += inserted;
+                    unknown_gaps += gaps;
+                }
+            }
+
+            // Removed files: keep their derived knowledge as stale so gaps stay visible.
+            let mut stale_entries_marked = 0usize;
+            for path in &diff.removed_paths {
+                stale_entries_marked += store.mark_stale_by_source_path(path, &now)?;
+            }
+            let keep: HashSet<String> = scan.files.iter().map(|file| file.path.clone()).collect();
+            let pruned = store.prune_indexed_files(&keep)?;
+            let removed = pruned.len();
+
+            // Rebuild global derived entries idempotently.
+            clear_global_derived(store)?;
+            let global_entries =
+                derive_global_knowledge_with(project, config, &scan.files, redactor);
+            let (global_inserted, global_gaps) = insert_entries(store, &global_entries)?;
+            knowledge_created += global_inserted;
+            unknown_gaps += global_gaps;
+
+            if let Some(action) = audit_action {
+                store.append_audit(&NewAudit::info(
+                    action,
+                    json!({
+                        "added": added,
+                        "updated": updated,
+                        "removed": removed,
+                        "unchanged": unchanged,
+                        "files_indexed": scan.files.len(),
+                        "files_skipped": scan.skipped,
+                        "knowledge_created": knowledge_created,
+                        "stale_entries_marked": stale_entries_marked,
+                    }),
+                ))?;
+            }
+
+            Ok((
+                added,
+                updated,
+                removed,
+                stale_entries_marked,
+                knowledge_created,
+                unknown_gaps,
+            ))
+        })?;
+
+    // Exports are derived files written atomically after the database commit.
+    let exports = export::export_markdown_with_redactor(project, store, config, redactor)?;
     let report = RefreshReport {
         added,
         updated,
@@ -325,22 +396,6 @@ fn refresh_inner(
         stale_entries_marked,
         exports,
     };
-
-    if let Some(action) = audit_action {
-        store.append_audit(&NewAudit::info(
-            action,
-            json!({
-                "added": report.added,
-                "updated": report.updated,
-                "removed": report.removed,
-                "unchanged": report.unchanged,
-                "files_indexed": report.files_indexed_total,
-                "files_skipped": report.files_skipped,
-                "knowledge_created": report.knowledge_created,
-                "stale_entries_marked": report.stale_entries_marked,
-            }),
-        ))?;
-    }
 
     Ok(RefreshOutcome {
         report,
@@ -355,18 +410,20 @@ fn is_derived_provenance(provenance: Provenance) -> bool {
     )
 }
 
-/// Whether an entry is a rebuildable global derived entry.
+/// Whether an entry is a rebuildable global derived entry. Derived entries are
+/// explicitly marked with [`kernel_core::DERIVED_OWNER`]; provenance alone never
+/// makes a human- or agent-created entry eligible for deletion.
 fn is_global_derived(entry: &KnowledgeEntry) -> bool {
-    entry.owner.is_none()
+    entry.owner.as_deref() == Some(kernel_core::DERIVED_OWNER)
         && !entry.critical
         && is_derived_provenance(entry.provenance)
         && (entry.source_path.is_none() || entry.tags.iter().any(|tag| tag == GLOBAL_TAG))
 }
 
-/// Remove all previously derived global entries (non-file-derived entries with
-/// `owner IS NULL`, `critical = 0`, provenance in
-/// verified_fact/inferred/unknown, plus global-tagged entries such as inferred
-/// crate components) so regeneration is idempotent.
+/// Remove all previously derived global entries (explicitly owned by
+/// reconstruction, non-critical, provenance in verified_fact/inferred/unknown,
+/// plus global-tagged entries such as inferred crate components) so
+/// regeneration is idempotent. User- and agent-owned entries always survive.
 fn clear_global_derived(store: &Store) -> Result<usize> {
     let entries = store.list_knowledge(&KnowledgeFilter {
         include_stale: true,
@@ -391,7 +448,7 @@ fn remove_derived_for_path(store: &Store, path: &str) -> Result<usize> {
     })?;
     let mut removed = 0usize;
     for entry in entries {
-        if entry.owner.is_none()
+        if entry.owner.as_deref() == Some(kernel_core::DERIVED_OWNER)
             && !entry.critical
             && is_derived_provenance(entry.provenance)
             && store.delete_knowledge(&entry.id)?
@@ -402,12 +459,15 @@ fn remove_derived_for_path(store: &Store, path: &str) -> Result<usize> {
     Ok(removed)
 }
 
-/// Insert derived entries, returning `(inserted, unknown_gap_count)`.
+/// Insert derived entries, marking them with the explicit derived owner so
+/// later index runs can replace them without touching user knowledge.
 fn insert_entries(store: &Store, entries: &[NewKnowledge]) -> Result<(usize, usize)> {
     let mut inserted = 0usize;
     let mut gaps = 0usize;
     for entry in entries {
-        store.insert_knowledge(entry)?;
+        let mut derived = entry.clone();
+        derived.owner = Some(kernel_core::DERIVED_OWNER.to_string());
+        store.insert_knowledge(&derived)?;
         inserted += 1;
         if entry.kind == KnowledgeKind::Unknown {
             gaps += 1;

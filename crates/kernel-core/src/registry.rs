@@ -6,9 +6,10 @@
 
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
-use crate::error::Result;
+use crate::error::{KernelError, Result};
 use crate::ids::now_rfc3339;
 use crate::paths::{paths_equal, KernelPaths};
 
@@ -57,10 +58,18 @@ impl Registry {
             fs::create_dir_all(parent)?;
         }
         let text = serde_json::to_string_pretty(self)?;
-        // Atomic-ish write: write a sibling temp file, then rename.
-        let tmp = path.with_extension("json.tmp");
+        // Atomic write with a process-unique sibling temp file so concurrent
+        // writers never collide on the temp path.
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let tmp = path.with_extension(format!("json.{}-{nanos}.tmp", std::process::id()));
         fs::write(&tmp, text)?;
-        fs::rename(&tmp, path)?;
+        if let Err(err) = fs::rename(&tmp, path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(KernelError::Io(err));
+        }
         Ok(())
     }
 
@@ -128,6 +137,88 @@ impl Registry {
     pub fn load_from_home(kernels: &KernelPaths) -> Result<Self> {
         Self::load(&kernels.registry())
     }
+
+    /// Register or update a project under an exclusive home-directory lock so
+    /// concurrent `init` processes cannot lose each other's registry entries.
+    pub fn register_project_in_home(
+        kernels: &KernelPaths,
+        id: &str,
+        name: &str,
+        project_root: &Path,
+        created_at: Option<&str>,
+    ) -> Result<bool> {
+        kernels.ensure_home()?;
+        let _guard = HomeLock::acquire(&kernels.home)?;
+        let mut registry = Self::load(&kernels.registry())?;
+        let added = registry.register(id, name, project_root, created_at);
+        registry.save(&kernels.registry())?;
+        Ok(added)
+    }
+
+    /// Remove a project from the machine registry under the same lock.
+    pub fn unregister_project_in_home(
+        kernels: &KernelPaths,
+        project_root: &Path,
+    ) -> Result<Option<ProjectRecord>> {
+        if !kernels.home.is_dir() {
+            return Ok(None);
+        }
+        let _guard = HomeLock::acquire(&kernels.home)?;
+        let mut registry = Self::load(&kernels.registry())?;
+        let removed = registry.unregister_path(project_root);
+        if removed.is_some() {
+            registry.save(&kernels.registry())?;
+        }
+        Ok(removed)
+    }
+}
+
+/// Advisory directory lock for machine-level registry updates. The lock
+/// directory is removed on drop; stale locks older than 60 seconds are reaped.
+struct HomeLock {
+    path: PathBuf,
+}
+
+impl HomeLock {
+    fn acquire(home: &Path) -> Result<Self> {
+        let path = home.join("registry.lock");
+        for _ in 0..600 {
+            match fs::create_dir(&path) {
+                Ok(()) => return Ok(Self { path }),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if let Ok(metadata) = fs::metadata(&path) {
+                        if let Ok(modified) = metadata.modified() {
+                            if modified.elapsed().unwrap_or(Duration::ZERO)
+                                > Duration::from_secs(60)
+                            {
+                                let _ = fs::remove_dir(&path);
+                            }
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(err) => return Err(KernelError::Io(err)),
+            }
+        }
+        Err(KernelError::Conflict(format!(
+            "timed out waiting for registry lock at {}",
+            path.display()
+        )))
+    }
+}
+
+impl Drop for HomeLock {
+    fn drop(&mut self) {
+        // On Windows a transient sharing violation can make the first remove
+        // fail; retry briefly so the lock directory is actually released.
+        for _ in 0..100 {
+            match fs::remove_dir(&self.path) {
+                Ok(()) => return,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -155,5 +246,33 @@ mod tests {
         let mut loaded = loaded;
         assert!(loaded.unregister_path(&project).is_some());
         assert!(loaded.projects.is_empty());
+    }
+
+    #[test]
+    fn concurrent_registrations_do_not_lose_entries() {
+        let tmp = tempdir().unwrap();
+        let home = KernelPaths::with_home(tmp.path().join("home"));
+        let mut handles = Vec::new();
+        for index in 0..8 {
+            let kernels = home.clone();
+            let root = tmp.path().join(format!("proj-{index}"));
+            fs::create_dir_all(&root).unwrap();
+            handles.push(std::thread::spawn(move || {
+                Registry::register_project_in_home(
+                    &kernels,
+                    &format!("prj_{index}"),
+                    &format!("proj-{index}"),
+                    &root,
+                    None,
+                )
+                .unwrap()
+            }));
+        }
+        for handle in handles {
+            assert!(handle.join().unwrap());
+        }
+        let loaded = Registry::load_from_home(&home).unwrap();
+        assert_eq!(loaded.projects.len(), 8);
+        assert!(!home.home.join("registry.lock").exists());
     }
 }

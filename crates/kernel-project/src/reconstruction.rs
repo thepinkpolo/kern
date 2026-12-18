@@ -113,13 +113,55 @@ fn unreadable_manifest(rel: &str, reason: &str) -> NewKnowledge {
 
 /// Defense in depth: every generated string passes through the redactor before
 /// it is inserted into storage, even though sensitive files are never read.
-fn finalize_entries(entries: Vec<NewKnowledge>) -> Vec<NewKnowledge> {
-    let redactor = Redactor::new();
+const MAX_GENERATED_CONTENT_CHARS: usize = 4000;
+const MAX_GENERATED_TITLE_CHARS: usize = 200;
+
+/// Collapse a repository-controlled manifest field to a single bounded line so
+/// arbitrary multi-line prompt payloads cannot dominate derived knowledge.
+fn clean_manifest_field(value: &str) -> String {
+    let collapsed = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() > 200 {
+        let mut out: String = collapsed.chars().take(199).collect();
+        out.push('…');
+        out
+    } else {
+        collapsed
+    }
+}
+
+fn clean_generated_text(text: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for ch in text.chars() {
+        if ch.is_control() && ch != '\n' && ch != '\t' {
+            out.push(' ');
+        } else {
+            out.push(ch);
+        }
+    }
+    if out.chars().count() > max_chars {
+        let mut truncated: String = out.chars().take(max_chars).collect();
+        truncated.push_str("\n...[truncated]");
+        truncated
+    } else {
+        out
+    }
+}
+
+fn finalize_entries(entries: Vec<NewKnowledge>, redactor: &Redactor) -> Vec<NewKnowledge> {
     entries
         .into_iter()
         .map(|mut entry| {
-            entry.title = redactor.redact(&entry.title).text;
-            entry.content = redactor.redact(&entry.content).text;
+            entry.title = redactor
+                .redact(&entry.title)
+                .text
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .take(MAX_GENERATED_TITLE_CHARS)
+                .collect();
+            entry.content = clean_generated_text(
+                &redactor.redact(&entry.content).text,
+                MAX_GENERATED_CONTENT_CHARS,
+            );
             if let Some(source) = &entry.source {
                 entry.source = Some(redactor.redact(source).text);
             }
@@ -148,6 +190,16 @@ fn finalize_entries(entries: Vec<NewKnowledge>) -> Vec<NewKnowledge> {
 /// returned entries carry `source_path = rel_path` so they can be replaced or
 /// marked stale when the file changes or disappears.
 pub fn derive_file_knowledge(rel_path: &str, content: &str) -> Vec<NewKnowledge> {
+    derive_file_knowledge_with(rel_path, content, &Redactor::new())
+}
+
+/// Derive knowledge for one indexed file using a caller-supplied redactor
+/// (for example one loaded from machine-level extra patterns).
+pub fn derive_file_knowledge_with(
+    rel_path: &str,
+    content: &str,
+    redactor: &Redactor,
+) -> Vec<NewKnowledge> {
     let normalized = rel_path.replace('\\', "/");
     let filename = normalized.rsplit('/').next().unwrap_or(&normalized);
     let lower = filename.to_ascii_lowercase();
@@ -163,7 +215,7 @@ pub fn derive_file_knowledge(rel_path: &str, content: &str) -> Vec<NewKnowledge>
         }
         _ => Vec::new(),
     };
-    finalize_entries(raw)
+    finalize_entries(raw, redactor)
 }
 
 /// Derive global knowledge (identity, Git baseline, language summary, docs,
@@ -173,6 +225,16 @@ pub fn derive_global_knowledge(
     project: &ProjectPaths,
     config: &ProjectConfig,
     scanned: &[ScannedFile],
+) -> Vec<NewKnowledge> {
+    derive_global_knowledge_with(project, config, scanned, &Redactor::new())
+}
+
+/// Derive global project knowledge using a caller-supplied redactor.
+pub fn derive_global_knowledge_with(
+    project: &ProjectPaths,
+    config: &ProjectConfig,
+    scanned: &[ScannedFile],
+    redactor: &Redactor,
 ) -> Vec<NewKnowledge> {
     let mut entries = Vec::new();
 
@@ -349,7 +411,7 @@ pub fn derive_global_knowledge(
         ));
     }
 
-    finalize_entries(entries)
+    finalize_entries(entries, redactor)
 }
 
 fn git_entry(summary: &GitSummary) -> NewKnowledge {
@@ -930,7 +992,10 @@ fn node_manifest(rel: &str, content: &str) -> Vec<NewKnowledge> {
             .map(str::trim)
             .filter(|text| !text.is_empty())
         {
-            lines.push(format!("Description: {description}"));
+            lines.push(format!(
+                "Description: {}",
+                clean_manifest_field(description)
+            ));
         }
         lines.push(format!("Declared in: {rel}"));
         out.push(
@@ -948,7 +1013,13 @@ fn node_manifest(rel: &str, content: &str) -> Vec<NewKnowledge> {
         if !entries.is_empty() {
             let lines: Vec<String> = entries
                 .iter()
-                .map(|(key, script)| format!("- {key}: {script}"))
+                .map(|(key, script)| {
+                    format!(
+                        "- {}: {}",
+                        clean_manifest_field(key),
+                        clean_manifest_field(script)
+                    )
+                })
                 .collect();
             out.push(
                 file_verified(
@@ -1673,12 +1744,15 @@ ml-tool = "ml_tool.cli:main"
 
     #[test]
     fn redaction_is_applied_to_generated_text() {
-        let redacted = finalize_entries(vec![NewKnowledge::verified(
-            KnowledgeKind::Fact,
-            "Token",
-            "api_key = \"sk-1234567890abcdef1234567890abcdef\"",
-            "test",
-        )]);
+        let redacted = finalize_entries(
+            vec![NewKnowledge::verified(
+                KnowledgeKind::Fact,
+                "Token",
+                "api_key = \"sk-1234567890abcdef1234567890abcdef\"",
+                "test",
+            )],
+            &Redactor::new(),
+        );
         assert!(!redacted[0]
             .content
             .contains("sk-1234567890abcdef1234567890abcdef"));

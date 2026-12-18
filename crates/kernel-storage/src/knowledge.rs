@@ -370,7 +370,7 @@ impl Store {
             .conn
             .execute(
                 "DELETE FROM knowledge
-                 WHERE source_path = ?1 AND owner IS NULL AND critical = 0
+                 WHERE source_path = ?1 AND owner = 'kern' AND critical = 0
                    AND provenance IN ('verified_fact', 'inferred')",
                 [source_path],
             )
@@ -552,9 +552,18 @@ mod tests {
     #[test]
     fn derived_entries_are_replaced_but_user_entries_survive() {
         let store = mem();
-        let derived = sample(KnowledgeKind::Fact, "Derived", "derived content")
+        let mut derived = sample(KnowledgeKind::Fact, "Derived", "derived content")
             .with_source_path("src/lib.rs");
+        derived.owner = Some("kern".to_string());
         store.insert_knowledge(&derived).unwrap();
+        // An entry without the explicit derived owner survives cleanup even if
+        // it has a source_path and non-user provenance.
+        store
+            .insert_knowledge(
+                &sample(KnowledgeKind::Fact, "Not marked derived", "keep me too")
+                    .with_source_path("src/lib.rs"),
+            )
+            .unwrap();
         let user =
             NewKnowledge::user_confirmed(KnowledgeKind::Convention, "User rule", "keep me", None)
                 .with_source_path("src/lib.rs");
@@ -566,6 +575,11 @@ mod tests {
             .unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].title, "User rule");
+        let facts = store
+            .list_knowledge(&KnowledgeFilter::for_kind(KnowledgeKind::Fact))
+            .unwrap();
+        assert_eq!(facts.len(), 1);
+        assert_eq!(facts[0].title, "Not marked derived");
     }
 
     #[test]

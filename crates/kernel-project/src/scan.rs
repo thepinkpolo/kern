@@ -217,6 +217,7 @@ pub fn scan_project(project: &ProjectPaths, config: &ProjectConfig) -> Result<Sc
     let follow_links = config.indexing.follow_symlinks;
     let max_file_bytes = config.indexing.max_file_bytes;
     let root = project.root.as_path();
+    let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
 
     let walker = WalkDir::new(root)
         .follow_links(follow_links)
@@ -226,6 +227,17 @@ pub fn scan_project(project: &ProjectPaths, config: &ProjectConfig) -> Result<Sc
             if entry.depth() == 0 {
                 return true;
             }
+            // Never read through symlinks/reparse points unless explicitly
+            // enabled, and even then only when they resolve inside the project.
+            if entry.file_type().is_symlink() {
+                if !follow_links {
+                    return false;
+                }
+                match fs::canonicalize(entry.path()) {
+                    Ok(canonical) if canonical.starts_with(&canonical_root) => {}
+                    _ => return false,
+                }
+            }
             let Some(name) = entry.file_name().to_str() else {
                 return false;
             };
@@ -233,7 +245,7 @@ pub fn scan_project(project: &ProjectPaths, config: &ProjectConfig) -> Result<Sc
                 return false;
             };
             let rel = rel_path.to_string_lossy().replace('\\', "/");
-            let is_dir = entry.path().is_dir();
+            let is_dir = entry.file_type().is_dir();
             if is_dir {
                 return !(is_builtin_skipped_dir(name)
                     || is_system_hidden(name)
@@ -242,6 +254,7 @@ pub fn scan_project(project: &ProjectPaths, config: &ProjectConfig) -> Result<Sc
             !(is_system_hidden(name)
                 || name == ".git"
                 || name == ".kernel"
+                || name == ".kern"
                 || excludes.is_excluded(&rel, name, false))
         });
 
@@ -254,7 +267,7 @@ pub fn scan_project(project: &ProjectPaths, config: &ProjectConfig) -> Result<Sc
                 continue;
             }
         };
-        if entry.path().is_dir() {
+        if entry.file_type().is_dir() {
             continue;
         }
         let Ok(rel_path) = entry.path().strip_prefix(root) else {
@@ -262,6 +275,19 @@ pub fn scan_project(project: &ProjectPaths, config: &ProjectConfig) -> Result<Sc
         };
         let rel = rel_path.to_string_lossy().replace('\\', "/");
         if rel.is_empty() {
+            continue;
+        }
+
+        // Verify the resolved path stays inside the project root before any
+        // metadata read or content open (protects against symlink/junction
+        // escapes, including when follow_symlinks is enabled).
+        if let Ok(canonical) = fs::canonicalize(entry.path()) {
+            if !canonical.starts_with(&canonical_root) {
+                output.skipped += 1;
+                continue;
+            }
+        } else {
+            output.skipped += 1;
             continue;
         }
 
@@ -753,6 +779,50 @@ mod tests {
             "**/docs/**".into(),
             "scratch/".into(),
         ];
+        let output = scan_project(&project, &config).unwrap();
+        let paths: Vec<&str> = output.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, vec!["src/main.rs"]);
+    }
+
+    #[test]
+    fn scan_never_reads_through_symlinks_outside_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tmp.path().join("outside");
+        let root = tmp.path().join("project");
+        fs::create_dir_all(&outside).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        fs::write(outside.join("secret.txt"), b"outside secret content\n").unwrap();
+        write(&root, "src/main.rs", b"fn main() {}\n");
+        let link_ok = {
+            #[cfg(windows)]
+            {
+                std::os::windows::fs::symlink_file(
+                    outside.join("secret.txt"),
+                    root.join("leak.txt"),
+                )
+                .is_ok()
+                    && std::os::windows::fs::symlink_dir(&outside, root.join("linkdir")).is_ok()
+            }
+            #[cfg(not(windows))]
+            {
+                std::os::unix::fs::symlink(outside.join("secret.txt"), root.join("leak.txt"))
+                    .is_ok()
+                    && std::os::unix::fs::symlink(&outside, root.join("linkdir")).is_ok()
+            }
+        };
+        if !link_ok {
+            return;
+        }
+        let project = ProjectPaths::new(&root);
+        let mut config = ProjectConfig::default();
+        config.indexing.follow_symlinks = false;
+        let output = scan_project(&project, &config).unwrap();
+        let paths: Vec<&str> = output.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, vec!["src/main.rs"]);
+
+        // Even with follow_symlinks enabled, escapes outside the project root
+        // must never be indexed.
+        config.indexing.follow_symlinks = true;
         let output = scan_project(&project, &config).unwrap();
         let paths: Vec<&str> = output.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, vec!["src/main.rs"]);

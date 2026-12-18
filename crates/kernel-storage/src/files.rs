@@ -109,7 +109,7 @@ impl Store {
     }
 
     /// Delete indexed file records whose path is not in `keep`.
-    pub fn prune_indexed_files(&mut self, keep: &HashSet<String>) -> Result<Vec<String>> {
+    pub fn prune_indexed_files(&self, keep: &HashSet<String>) -> Result<Vec<String>> {
         let existing: Vec<String> = {
             let mut stmt = self
                 .conn
@@ -129,12 +129,11 @@ impl Store {
         if stale.is_empty() {
             return Ok(stale);
         }
-        let tx = self.conn.transaction().map_err(map_sqlite)?;
         for path in &stale {
-            tx.execute("DELETE FROM indexed_files WHERE path = ?1", [path])
+            self.conn
+                .execute("DELETE FROM indexed_files WHERE path = ?1", [path])
                 .map_err(map_sqlite)?;
         }
-        tx.commit().map_err(map_sqlite)?;
         Ok(stale)
     }
 }
@@ -159,7 +158,7 @@ mod tests {
 
     #[test]
     fn upsert_and_prune() {
-        let mut store = mem();
+        let store = mem();
         store.upsert_indexed_file(&file("a.rs", "h1")).unwrap();
         let updated = store.upsert_indexed_file(&file("a.rs", "h2")).unwrap();
         assert_eq!(updated.sha256, "h2");

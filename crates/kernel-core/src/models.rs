@@ -608,8 +608,10 @@ pub struct UsageSummary {
     pub estimated_tokens_saved: i64,
     pub bytes_returned: i64,
     pub overhead_bytes: i64,
-    /// Estimated savings minus KERNEL's estimated overhead (overhead bytes / 4).
-    /// Never includes measured tokens, which are consumption rather than savings.
+    /// Sum of per-event estimated savings, where each estimate is already net
+    /// of KERNEL's framing overhead (see `ContextPack::estimated_tokens_saved`).
+    /// Overhead is reported separately in `overhead_bytes`. Never includes
+    /// measured tokens, which are consumption rather than savings.
     pub net_estimated_tokens_saved: i64,
 }
 

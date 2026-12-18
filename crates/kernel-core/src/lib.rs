@@ -32,3 +32,8 @@ pub const DB_RELATIVE_PATH: &str = "state/kernel.db";
 
 /// Default maximum context budget in estimated tokens.
 pub const DEFAULT_CONTEXT_TOKENS: usize = 4000;
+
+/// Owner marker assigned to knowledge derived automatically by project
+/// reconstruction. Only entries with this owner are ever replaced or deleted
+/// by indexing; user- or agent-created entries are always preserved.
+pub const DERIVED_OWNER: &str = "kern";

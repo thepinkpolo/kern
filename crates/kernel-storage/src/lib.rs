@@ -106,19 +106,53 @@ impl Store {
     }
 
     fn configure(&self) -> Result<()> {
+        // Set the busy timeout before any locking pragma so concurrent first
+        // opens wait instead of failing immediately with SQLITE_BUSY.
+        self.conn
+            .busy_timeout(Duration::from_millis(5000))
+            .map_err(map_sqlite)?;
         // WAL allows concurrent CLI invocations to read while one writes.
         // In-memory databases stay in `memory` journal mode; that is fine.
-        let _ = self.conn.pragma_update(None, "journal_mode", "WAL");
+        let mode: String = self
+            .conn
+            .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
+            .map_err(map_sqlite)?;
+        if self.path.is_some() && !mode.eq_ignore_ascii_case("wal") {
+            return Err(KernelError::Storage(format!(
+                "could not enable WAL journal mode (got `{mode}`)"
+            )));
+        }
         self.conn
             .pragma_update(None, "synchronous", "NORMAL")
             .map_err(map_sqlite)?;
         self.conn
             .pragma_update(None, "foreign_keys", "ON")
             .map_err(map_sqlite)?;
-        self.conn
-            .busy_timeout(Duration::from_millis(5000))
-            .map_err(map_sqlite)?;
         Ok(())
+    }
+
+    /// Run `operation` inside `BEGIN IMMEDIATE` … `COMMIT`, rolling back on
+    /// error. The operation must not start its own transaction.
+    pub fn with_immediate_transaction<T>(
+        &mut self,
+        operation: impl FnOnce(&mut Store) -> Result<T>,
+    ) -> Result<T> {
+        self.conn
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(map_sqlite)?;
+        match operation(self) {
+            Ok(value) => {
+                if let Err(err) = self.conn.execute_batch("COMMIT") {
+                    let _ = self.conn.execute_batch("ROLLBACK");
+                    return Err(map_sqlite(err));
+                }
+                Ok(value)
+            }
+            Err(err) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                Err(err)
+            }
+        }
     }
 
     fn migrate(&self) -> Result<()> {
@@ -131,11 +165,19 @@ impl Store {
                 "database schema version {version} is newer than this binary supports ({SCHEMA_VERSION}); upgrade KERNEL"
             )));
         }
-        if version < SCHEMA_VERSION {
+        if version < 1 {
             self.conn
                 .execute_batch(&format!(
-                    "BEGIN IMMEDIATE;\n{}\nPRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;",
+                    "BEGIN IMMEDIATE;\n{}\nPRAGMA user_version = 1;\nCOMMIT;",
                     schema::SCHEMA_V1
+                ))
+                .map_err(map_sqlite)?;
+        }
+        if version < 2 {
+            self.conn
+                .execute_batch(&format!(
+                    "BEGIN IMMEDIATE;\n{}\nPRAGMA user_version = 2;\nCOMMIT;",
+                    schema::SCHEMA_V2
                 ))
                 .map_err(map_sqlite)?;
         }
@@ -225,5 +267,75 @@ mod test_support {
     /// Fresh in-memory store for storage tests.
     pub fn mem() -> Store {
         Store::open_in_memory().expect("open in-memory store")
+    }
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+    use rusqlite::params;
+
+    #[test]
+    fn schema_v2_marks_legacy_derived_rows_without_touching_user_rows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("v1.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(&format!(
+                "BEGIN;\n{}\nPRAGMA user_version = 1;\nCOMMIT;",
+                crate::schema::SCHEMA_V1
+            ))
+            .unwrap();
+            let insert = |id: &str,
+                          provenance: &str,
+                          source_path: Option<&str>,
+                          tags: &str,
+                          owner: Option<&str>| {
+                conn.execute(
+                    "INSERT INTO knowledge
+                     (id, kind, title, content, provenance, source, source_path, confidence, critical, tags,
+                      observed_at, valid_until, created_at, updated_at, content_hash, stale, owner)
+                     VALUES (?1, 'fact', 't', 'c', ?2, 's', ?3, 0.9, 0, ?4,
+                             '2026-01-01T00:00:00Z', NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'h', 0, ?5)",
+                    params![id, provenance, source_path, tags, owner],
+                )
+                .unwrap();
+            };
+            insert("kn_global", "verified_fact", None, "[\"global\"]", None);
+            insert("kn_file", "inferred", Some("src/lib.rs"), "[]", None);
+            insert("kn_user", "user_confirmed", None, "[]", None);
+            insert(
+                "kn_untrusted",
+                "imported_untrusted",
+                Some("src/lib.rs"),
+                "[]",
+                None,
+            );
+        }
+        let store = Store::open(&db_path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(
+            store
+                .get_knowledge("kn_global")
+                .unwrap()
+                .unwrap()
+                .owner
+                .as_deref(),
+            Some("kern")
+        );
+        assert_eq!(
+            store
+                .get_knowledge("kn_file")
+                .unwrap()
+                .unwrap()
+                .owner
+                .as_deref(),
+            Some("kern")
+        );
+        assert_eq!(store.get_knowledge("kn_user").unwrap().unwrap().owner, None);
+        assert_eq!(
+            store.get_knowledge("kn_untrusted").unwrap().unwrap().owner,
+            None
+        );
     }
 }

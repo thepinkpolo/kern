@@ -12,6 +12,7 @@
 //! `apply_restore` after explicit consent.
 
 use std::fs;
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -125,17 +126,22 @@ pub fn create_checkpoint(
         .map(str::to_string);
     let created_at = now_rfc3339();
 
-    // Reserve a fresh directory; retry on the (very unlikely) id collision.
+    // Reserve a fresh directory atomically; retry on the (very unlikely) id
+    // collision. `create_dir` fails instead of overwriting an existing entry.
+    fs::create_dir_all(&project.checkpoints_dir)?;
     let mut id = String::new();
     let mut checkpoint_dir: Option<PathBuf> = None;
     for _ in 0..8 {
         let candidate = new_id("ckpt");
         let dir = project.checkpoints_dir.join(&candidate);
-        if !dir.exists() {
-            fs::create_dir_all(&dir)?;
-            id = candidate;
-            checkpoint_dir = Some(dir);
-            break;
+        match fs::create_dir(&dir) {
+            Ok(()) => {
+                id = candidate;
+                checkpoint_dir = Some(dir);
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(KernelError::Io(err)),
         }
     }
     let Some(checkpoint_dir) = checkpoint_dir else {
@@ -152,10 +158,12 @@ pub fn create_checkpoint(
     let mut total_bytes: i64 = 0;
 
     for record in indexed {
-        let source = relative_to_fs(&project.root, &record.path)?;
+        let source = safe_project_target(&project.root, &record.path)?;
         let source = match fs::metadata(&source) {
             Ok(meta) if meta.is_file() => source,
-            _ => continue,
+            Ok(_) => continue,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(KernelError::Io(err)),
         };
         let bytes = fs::read(&source)?;
         let digest = sha256_hex(&bytes);
@@ -338,13 +346,34 @@ pub fn apply_restore(
             preview.checkpoint_id
         )));
     }
+    if !preview.missing_snapshot_files.is_empty() {
+        return Err(KernelError::Conflict(format!(
+            "checkpoint `{id}` is missing {} snapshot blob(s) ({}); refusing a partial restore",
+            preview.missing_snapshot_files.len(),
+            preview.missing_snapshot_files.join(", ")
+        )));
+    }
     let files_dir = project.checkpoints_dir.join(id).join("files");
 
-    // Pass 1: validate every path and verify every snapshot blob before writing.
+    // Pass 1: validate every path, verify the preview is still current, and
+    // verify every snapshot blob before writing anything.
     let mut planned: Vec<(&str, RestoreAction, Vec<u8>)> = Vec::new();
     let mut skipped_unchanged = 0usize;
     for entry in &preview.entries {
-        let _ = relative_to_fs(&project.root, &entry.path)?;
+        let target = safe_project_target(&project.root, &entry.path)?;
+        let (actual_action, actual_current_sha) =
+            current_restore_state(&target, &entry.snapshot_sha256)?;
+        let stale = actual_action != entry.action
+            || actual_current_sha != entry.current_sha256
+            || (entry.action == RestoreAction::Overwrite
+                && actual_current_sha.as_deref() != entry.current_sha256.as_deref())
+            || (entry.action == RestoreAction::Create && actual_current_sha.is_some());
+        if stale {
+            return Err(KernelError::Conflict(format!(
+                "restore preview is stale for `{}`: the file changed since the preview was generated; run preview again",
+                entry.path
+            )));
+        }
         match entry.action {
             RestoreAction::Unchanged => {
                 skipped_unchanged += 1;
@@ -369,22 +398,103 @@ pub fn apply_restore(
         }
     }
 
-    // Pass 2: materialize files. Parent directories are created as needed.
+    // Pass 2: materialize files with per-file atomic replacement and rollback
+    // of already-written files if a later write fails.
     let mut restored_created = 0usize;
     let mut restored_overwritten = 0usize;
     let mut bytes_written: u64 = 0;
-    for (rel_path, action, bytes) in planned {
-        let target = relative_to_fs(&project.root, rel_path)?;
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)?;
+    let mut rollback: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::new();
+    let write_result: Result<()> = (|| {
+        for (rel_path, action, bytes) in planned {
+            let target = safe_project_target(&project.root, rel_path)?;
+            // Re-check the current state immediately before replacing the file
+            // to narrow the window for concurrent edits.
+            let preview_entry = preview
+                .entries
+                .iter()
+                .find(|entry| entry.path == rel_path)
+                .ok_or_else(|| {
+                    KernelError::InvalidInput(format!(
+                        "restore preview is missing an entry for `{rel_path}`"
+                    ))
+                })?;
+            let (actual_action, actual_current) =
+                current_restore_state(&target, &preview_entry.snapshot_sha256)?;
+            if actual_action != preview_entry.action
+                || actual_current != preview_entry.current_sha256
+            {
+                return Err(KernelError::Conflict(format!(
+                    "restore preview became stale for `{rel_path}` during restore; run preview again"
+                )));
+            }
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            match action {
+                RestoreAction::Create => {
+                    let mut file = fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&target)
+                        .map_err(|err| {
+                            if err.kind() == std::io::ErrorKind::AlreadyExists {
+                                KernelError::Conflict(format!(
+                                    "restore target `{rel_path}` was created concurrently; run preview again"
+                                ))
+                            } else {
+                                KernelError::Io(err)
+                            }
+                        })?;
+                    rollback.push((target.clone(), None));
+                    file.write_all(&bytes).map_err(KernelError::Io)?;
+                    file.flush().map_err(KernelError::Io)?;
+                }
+                RestoreAction::Overwrite => {
+                    let previous = fs::read(&target).ok();
+                    let file_name = target
+                        .file_name()
+                        .map(|name| name.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "restore".to_string());
+                    let nanos = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|duration| duration.as_nanos())
+                        .unwrap_or(0);
+                    let tmp = target.with_file_name(format!(
+                        ".{file_name}.restore-{}-{nanos}.tmp",
+                        std::process::id()
+                    ));
+                    fs::write(&tmp, &bytes)?;
+                    if let Err(err) = fs::rename(&tmp, &target) {
+                        let _ = fs::remove_file(&tmp);
+                        return Err(KernelError::Io(err));
+                    }
+                    rollback.push((target.clone(), previous));
+                }
+                RestoreAction::Unchanged => continue,
+            }
+            bytes_written = bytes_written.saturating_add(bytes.len() as u64);
+            match action {
+                RestoreAction::Create => restored_created += 1,
+                RestoreAction::Overwrite => restored_overwritten += 1,
+                RestoreAction::Unchanged => {}
+            }
         }
-        fs::write(&target, &bytes)?;
-        bytes_written = bytes_written.saturating_add(bytes.len() as u64);
-        match action {
-            RestoreAction::Create => restored_created += 1,
-            RestoreAction::Overwrite => restored_overwritten += 1,
-            RestoreAction::Unchanged => {}
+        Ok(())
+    })();
+
+    if let Err(err) = write_result {
+        // Best-effort rollback of files already written in this attempt.
+        for (path, previous) in rollback.into_iter().rev() {
+            match previous {
+                Some(bytes) => {
+                    let _ = fs::write(&path, bytes);
+                }
+                None => {
+                    let _ = fs::remove_file(&path);
+                }
+            }
         }
+        return Err(err);
     }
 
     Ok(RestoreResult {
@@ -486,6 +596,89 @@ fn relative_to_fs(base: &Path, rel: &str) -> Result<PathBuf> {
         path.push(component);
     }
     Ok(path)
+}
+
+/// Whether metadata refers to a symlink, junction or other reparse point.
+fn is_link_like(metadata: &fs::Metadata) -> bool {
+    if metadata.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Resolve a project-relative target for restore, refusing paths that pass
+/// through a symlink/junction or canonicalize outside the project root.
+fn safe_project_target(root: &Path, rel: &str) -> Result<PathBuf> {
+    let target = relative_to_fs(root, rel)?;
+    let canonical_root = fs::canonicalize(root).map_err(|err| {
+        KernelError::Storage(format!(
+            "cannot resolve project root {}: {err}",
+            root.display()
+        ))
+    })?;
+    let mut current = root.to_path_buf();
+    for component in rel.split('/') {
+        current.push(component);
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) => {
+                if is_link_like(&metadata) {
+                    return Err(KernelError::InvalidInput(format!(
+                        "refusing to restore `{rel}` through symlinked or reparse-point path component `{}`",
+                        current.display()
+                    )));
+                }
+                let canonical = fs::canonicalize(&current).map_err(|err| {
+                    KernelError::Storage(format!(
+                        "cannot resolve restore target {}: {err}",
+                        current.display()
+                    ))
+                })?;
+                if !canonical.starts_with(&canonical_root) {
+                    return Err(KernelError::InvalidInput(format!(
+                        "refusing to restore `{rel}`: path resolves outside the project root"
+                    )));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(KernelError::Storage(format!(
+                    "cannot inspect restore target {}: {err}",
+                    current.display()
+                )))
+            }
+        }
+    }
+    Ok(target)
+}
+
+/// Recompute the would-be restore action for `target` at apply time.
+fn current_restore_state(
+    target: &Path,
+    snapshot_sha256: &str,
+) -> Result<(RestoreAction, Option<String>)> {
+    match fs::read(target) {
+        Ok(bytes) => {
+            let sha = sha256_hex(&bytes);
+            if sha == snapshot_sha256 {
+                Ok((RestoreAction::Unchanged, Some(sha)))
+            } else {
+                Ok((RestoreAction::Overwrite, Some(sha)))
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok((RestoreAction::Create, None)),
+        Err(err) => Err(KernelError::Storage(format!(
+            "cannot inspect restore target {}: {err}",
+            target.display()
+        ))),
+    }
 }
 
 #[cfg(test)]
@@ -812,11 +1005,68 @@ mod tests {
         assert_eq!(preview.entries[0].path, "a.rs");
         assert_eq!(preview.entries[0].action, RestoreAction::Overwrite);
 
-        // Applying the preview restores only the available blob.
-        let result = apply_restore(&project, &manifest.id, &preview).unwrap();
-        assert_eq!(result.restored_overwritten, 1);
-        assert_eq!(fs::read(project.root.join("a.rs")).unwrap(), b"fn a() {}\n");
+        // Applying an incomplete preview must refuse rather than silently
+        // performing a partial restore.
+        let err = apply_restore(&project, &manifest.id, &preview).unwrap_err();
+        assert!(matches!(err, KernelError::Conflict(_)));
+        assert!(err.to_string().contains("missing"));
+        assert_eq!(fs::read(project.root.join("a.rs")).unwrap(), b"changed\n");
         assert!(!project.root.join("b.rs").exists());
+    }
+
+    #[test]
+    fn stale_preview_is_rejected_without_overwriting_newer_work() {
+        let (_tmp, project, store) = setup();
+        write(&project.root, "a.rs", b"snapshot\n");
+        track(&store, "a.rs", b"snapshot\n");
+        let manifest =
+            create_checkpoint(&project, &store, &CheckpointCreateOptions::default()).unwrap();
+        write(&project.root, "a.rs", b"agent edit one\n");
+        let preview = preview_restore(&project, &manifest.id).unwrap();
+        assert_eq!(preview.overwrite_count, 1);
+        // File changes again after preview was generated.
+        write(&project.root, "a.rs", b"newer user edit\n");
+        let err = apply_restore(&project, &manifest.id, &preview).unwrap_err();
+        assert!(matches!(err, KernelError::Conflict(_)));
+        assert!(err.to_string().contains("stale"));
+        assert_eq!(
+            fs::read(project.root.join("a.rs")).unwrap(),
+            b"newer user edit\n"
+        );
+    }
+
+    #[test]
+    fn symlink_target_outside_project_is_rejected() {
+        let (tmp, project, store) = setup();
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.txt"), b"outside original\n").unwrap();
+        let link = project.root.join("linkdir");
+        let link_ok = {
+            #[cfg(windows)]
+            {
+                std::os::windows::fs::symlink_dir(&outside, &link).is_ok()
+            }
+            #[cfg(not(windows))]
+            {
+                std::os::unix::fs::symlink(&outside, &link).is_ok()
+            }
+        };
+        if !link_ok {
+            // Creating symlinks can require privileges on Windows; skip.
+            return;
+        }
+        track(&store, "linkdir/secret.txt", b"outside original\n");
+        let manifest =
+            create_checkpoint(&project, &store, &CheckpointCreateOptions::default()).unwrap();
+        fs::write(outside.join("secret.txt"), b"outside modified\n").unwrap();
+        let preview = preview_restore(&project, &manifest.id).unwrap();
+        let err = apply_restore(&project, &manifest.id, &preview).unwrap_err();
+        assert!(matches!(err, KernelError::InvalidInput(_)));
+        assert_eq!(
+            fs::read(outside.join("secret.txt")).unwrap(),
+            b"outside modified\n"
+        );
     }
 
     #[test]

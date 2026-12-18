@@ -251,63 +251,80 @@ impl Store {
     }
 
     /// Claim a task for a session. Fails when another session owns it.
+    ///
+    /// The transition is a single conditional UPDATE so two concurrent
+    /// claimants can never both succeed.
     pub fn claim_task(&self, id: &str, session_id: &str) -> Result<Task> {
-        let task = self
-            .get_task(id)?
-            .ok_or_else(|| KernelError::NotFound(format!("task `{id}`")))?;
-        if task.status.is_terminal() {
-            return Err(KernelError::Conflict(format!(
-                "task `{id}` is already {}",
-                task.status
-            )));
-        }
-        if let Some(owner) = &task.owner_session {
-            if owner != session_id {
-                return Err(KernelError::Conflict(format!(
-                    "task `{id}` is already owned by session `{owner}`"
-                )));
-            }
-        }
-        let new_status = match task.status {
-            TaskStatus::Open => TaskStatus::InProgress,
-            other => other,
-        };
-        self.conn
+        let changed = self
+            .conn
             .execute(
-                "UPDATE tasks SET owner_session = ?2, status = ?3, updated_at = ?4 WHERE id = ?1",
-                params![id, session_id, new_status.as_str(), now_rfc3339()],
+                "UPDATE tasks
+                 SET owner_session = ?2,
+                     status = CASE WHEN status = 'open' THEN 'in_progress' ELSE status END,
+                     updated_at = ?3
+                 WHERE id = ?1
+                   AND status NOT IN ('done', 'abandoned')
+                   AND (owner_session IS NULL OR owner_session = ?2)",
+                params![id, session_id, now_rfc3339()],
             )
             .map_err(map_sqlite)?;
+        if changed == 0 {
+            let task = self
+                .get_task(id)?
+                .ok_or_else(|| KernelError::NotFound(format!("task `{id}`")))?;
+            if task.status.is_terminal() {
+                return Err(KernelError::Conflict(format!(
+                    "task `{id}` is already {}",
+                    task.status
+                )));
+            }
+            if let Some(owner) = &task.owner_session {
+                if owner != session_id {
+                    return Err(KernelError::Conflict(format!(
+                        "task `{id}` is already owned by session `{owner}`"
+                    )));
+                }
+            }
+            return Err(KernelError::Conflict(format!(
+                "task `{id}` could not be claimed; state changed concurrently"
+            )));
+        }
         self.get_task(id)?
             .ok_or_else(|| KernelError::Storage("claimed task disappeared".into()))
     }
 
     /// Release ownership of a task back to the pool.
     pub fn release_task(&self, id: &str, session_id: &str) -> Result<Task> {
-        let task = self
-            .get_task(id)?
-            .ok_or_else(|| KernelError::NotFound(format!("task `{id}`")))?;
-        if task.status.is_terminal() {
-            return Err(KernelError::Conflict(format!(
-                "task `{id}` is {} and cannot be released",
-                task.status
-            )));
-        }
-        match &task.owner_session {
-            Some(owner) if owner == session_id => {}
-            Some(owner) => {
-                return Err(KernelError::Conflict(format!(
-                    "task `{id}` is owned by session `{owner}`, not `{session_id}`"
-                )))
-            }
-            None => return Ok(task),
-        }
-        self.conn
+        let changed = self
+            .conn
             .execute(
-                "UPDATE tasks SET owner_session = NULL, status = 'open', updated_at = ?2 WHERE id = ?1",
-                params![id, now_rfc3339()],
+                "UPDATE tasks
+                 SET owner_session = NULL, status = 'open', updated_at = ?3
+                 WHERE id = ?1
+                   AND status NOT IN ('done', 'abandoned')
+                   AND owner_session = ?2",
+                params![id, session_id, now_rfc3339()],
             )
             .map_err(map_sqlite)?;
+        if changed == 0 {
+            let task = self
+                .get_task(id)?
+                .ok_or_else(|| KernelError::NotFound(format!("task `{id}`")))?;
+            if task.status.is_terminal() {
+                return Err(KernelError::Conflict(format!(
+                    "task `{id}` is {} and cannot be released",
+                    task.status
+                )));
+            }
+            match &task.owner_session {
+                None => return Ok(task),
+                Some(owner) => {
+                    return Err(KernelError::Conflict(format!(
+                        "task `{id}` is owned by session `{owner}`, not `{session_id}`"
+                    )))
+                }
+            }
+        }
         self.get_task(id)?
             .ok_or_else(|| KernelError::Storage("released task disappeared".into()))
     }
@@ -336,37 +353,44 @@ impl Store {
         priority: Option<TaskPriority>,
         files: Option<&[String]>,
     ) -> Result<Task> {
-        let task = self
-            .get_task(id)?
-            .ok_or_else(|| KernelError::NotFound(format!("task `{id}`")))?;
-        if task.status.is_terminal() {
+        let files_json = match files {
+            Some(files) => {
+                let normalized: Vec<String> = files
+                    .iter()
+                    .map(|f| kernel_core::action::normalize_rel_path(f))
+                    .filter(|f| !f.is_empty())
+                    .collect();
+                Some(serde_json::to_string(&normalized)?)
+            }
+            None => None,
+        };
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE tasks
+                 SET description = COALESCE(?2, description),
+                     priority = COALESCE(?3, priority),
+                     files = COALESCE(?4, files),
+                     updated_at = ?5
+                 WHERE id = ?1 AND status NOT IN ('done', 'abandoned')",
+                params![
+                    id,
+                    description,
+                    priority.map(|p| p.as_str()),
+                    files_json,
+                    now_rfc3339()
+                ],
+            )
+            .map_err(map_sqlite)?;
+        if changed == 0 {
+            let task = self
+                .get_task(id)?
+                .ok_or_else(|| KernelError::NotFound(format!("task `{id}`")))?;
             return Err(KernelError::Conflict(format!(
                 "task `{id}` is {} and cannot be edited",
                 task.status
             )));
         }
-        let description = description.unwrap_or(&task.description);
-        let priority = priority.unwrap_or(task.priority);
-        let files: Vec<String> = match files {
-            Some(files) => files
-                .iter()
-                .map(|f| kernel_core::action::normalize_rel_path(f))
-                .filter(|f| !f.is_empty())
-                .collect(),
-            None => task.files.clone(),
-        };
-        self.conn
-            .execute(
-                "UPDATE tasks SET description = ?2, priority = ?3, files = ?4, updated_at = ?5 WHERE id = ?1",
-                params![
-                    id,
-                    description,
-                    priority.as_str(),
-                    serde_json::to_string(&files)?,
-                    now_rfc3339()
-                ],
-            )
-            .map_err(map_sqlite)?;
         self.get_task(id)?
             .ok_or_else(|| KernelError::Storage("updated task disappeared".into()))
     }
@@ -385,29 +409,38 @@ impl Store {
                 "use complete_task to mark a task done with evidence".into(),
             ));
         }
-        let task = self
-            .get_task(id)?
-            .ok_or_else(|| KernelError::NotFound(format!("task `{id}`")))?;
-        if task.status.is_terminal() {
-            return Err(KernelError::Conflict(format!(
-                "task `{id}` is {} and cannot change status",
-                task.status
-            )));
-        }
-        if let (Some(owner), Some(actor)) = (&task.owner_session, actor_session) {
-            if owner != actor {
-                return Err(KernelError::Conflict(format!(
-                    "task `{id}` is owned by session `{owner}`, not `{actor}`"
-                )));
-            }
-        }
-        let evidence = note.map(str::to_string).or(task.evidence.clone());
-        self.conn
+        let changed = self
+            .conn
             .execute(
-                "UPDATE tasks SET status = ?2, evidence = ?3, updated_at = ?4 WHERE id = ?1",
-                params![id, status.as_str(), evidence, now_rfc3339()],
+                "UPDATE tasks
+                 SET status = ?2, evidence = COALESCE(?3, evidence), updated_at = ?4
+                 WHERE id = ?1
+                   AND status NOT IN ('done', 'abandoned')
+                   AND (?5 IS NULL OR owner_session IS NULL OR owner_session = ?5)",
+                params![id, status.as_str(), note, now_rfc3339(), actor_session],
             )
             .map_err(map_sqlite)?;
+        if changed == 0 {
+            let task = self
+                .get_task(id)?
+                .ok_or_else(|| KernelError::NotFound(format!("task `{id}`")))?;
+            if task.status.is_terminal() {
+                return Err(KernelError::Conflict(format!(
+                    "task `{id}` is {} and cannot change status",
+                    task.status
+                )));
+            }
+            if let (Some(owner), Some(actor)) = (&task.owner_session, actor_session) {
+                if owner != actor {
+                    return Err(KernelError::Conflict(format!(
+                        "task `{id}` is owned by session `{owner}`, not `{actor}`"
+                    )));
+                }
+            }
+            return Err(KernelError::Conflict(format!(
+                "task `{id}` state changed concurrently"
+            )));
+        }
         self.get_task(id)?
             .ok_or_else(|| KernelError::Storage("updated task disappeared".into()))
     }
@@ -426,50 +459,157 @@ impl Store {
                 "completion evidence must not be empty".into(),
             ));
         }
-        let task = self
-            .get_task(id)?
-            .ok_or_else(|| KernelError::NotFound(format!("task `{id}`")))?;
-        if task.status == TaskStatus::Done {
-            return Ok(task);
-        }
-        if task.status == TaskStatus::Abandoned {
-            return Err(KernelError::Conflict(format!(
-                "task `{id}` is abandoned and cannot be completed"
-            )));
-        }
-        match (&task.owner_session, actor_session) {
-            (Some(owner), Some(actor)) if owner != actor => {
-                return Err(KernelError::Conflict(format!(
-                    "task `{id}` is owned by session `{owner}`, not `{actor}`"
-                )));
-            }
-            (Some(owner), None) => {
-                return Err(KernelError::Conflict(format!(
-                    "task `{id}` is owned by session `{owner}`; pass a matching session or release it first"
-                )));
-            }
-            _ => {}
-        }
-        let blockers = self.task_blockers(id)?;
-        if !blockers.is_empty() {
-            let list: Vec<String> = blockers
-                .iter()
-                .map(|t| format!("{} ({})", t.id, t.status))
-                .collect();
-            return Err(KernelError::Conflict(format!(
-                "task `{id}` has unfinished dependencies: {}",
-                list.join(", ")
-            )));
-        }
         let now = now_rfc3339();
-        self.conn
+        // Single conditional UPDATE: enforces ownership and checks unfinished
+        // dependencies atomically (no read-then-write window).
+        let changed = self
+            .conn
             .execute(
-                "UPDATE tasks SET status = 'done', evidence = ?2, updated_at = ?3, completed_at = ?3 WHERE id = ?1",
-                params![id, evidence, now],
+                "UPDATE tasks
+                 SET status = 'done', evidence = ?2, updated_at = ?3, completed_at = ?3
+                 WHERE id = ?1
+                   AND status NOT IN ('done', 'abandoned')
+                   AND (owner_session IS NULL OR (?4 IS NOT NULL AND owner_session = ?4))
+                   AND NOT EXISTS (
+                       SELECT 1 FROM task_dependencies d
+                       JOIN tasks dep ON dep.id = d.depends_on
+                       WHERE d.task_id = ?1
+                         AND dep.status NOT IN ('done', 'abandoned')
+                   )",
+                params![id, evidence, now, actor_session],
             )
             .map_err(map_sqlite)?;
+        if changed == 0 {
+            let task = self
+                .get_task(id)?
+                .ok_or_else(|| KernelError::NotFound(format!("task `{id}`")))?;
+            if task.status == TaskStatus::Done {
+                return Ok(task);
+            }
+            if task.status == TaskStatus::Abandoned {
+                return Err(KernelError::Conflict(format!(
+                    "task `{id}` is abandoned and cannot be completed"
+                )));
+            }
+            match (&task.owner_session, actor_session) {
+                (Some(owner), Some(actor)) if owner != actor => {
+                    return Err(KernelError::Conflict(format!(
+                        "task `{id}` is owned by session `{owner}`, not `{actor}`"
+                    )));
+                }
+                (Some(owner), None) => {
+                    return Err(KernelError::Conflict(format!(
+                        "task `{id}` is owned by session `{owner}`; pass a matching session or release it first"
+                    )));
+                }
+                _ => {}
+            }
+            let blockers = self.task_blockers(id)?;
+            if !blockers.is_empty() {
+                let list: Vec<String> = blockers
+                    .iter()
+                    .map(|t| format!("{} ({})", t.id, t.status))
+                    .collect();
+                return Err(KernelError::Conflict(format!(
+                    "task `{id}` has unfinished dependencies: {}",
+                    list.join(", ")
+                )));
+            }
+            return Err(KernelError::Conflict(format!(
+                "task `{id}` state changed concurrently"
+            )));
+        }
         self.get_task(id)?
             .ok_or_else(|| KernelError::Storage("completed task disappeared".into()))
+    }
+
+    /// Atomically transfer task ownership from one session to another and
+    /// append the handoff message inside one immediate transaction.
+    pub fn transfer_task_with_message(
+        &mut self,
+        id: &str,
+        from_session: &str,
+        to_session: &str,
+        body: &str,
+    ) -> Result<(Task, Message)> {
+        let now = now_rfc3339();
+        let tx = self.conn.transaction().map_err(map_sqlite)?;
+        let target_active: Option<String> = tx
+            .query_row(
+                "SELECT status FROM sessions WHERE id = ?1",
+                [to_session],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(map_sqlite)?;
+        match target_active.as_deref() {
+            None => return Err(KernelError::NotFound(format!("session `{to_session}`"))),
+            Some("active") => {}
+            Some(_) => {
+                return Err(KernelError::Conflict(format!(
+                    "target session `{to_session}` is ended and cannot receive a handoff"
+                )))
+            }
+        }
+        let changed = tx
+            .execute(
+                "UPDATE tasks
+                 SET owner_session = ?3,
+                     status = CASE WHEN status = 'open' THEN 'in_progress' ELSE status END,
+                     updated_at = ?4
+                 WHERE id = ?1
+                   AND owner_session = ?2
+                   AND status NOT IN ('done', 'abandoned')",
+                params![id, from_session, to_session, now],
+            )
+            .map_err(map_sqlite)?;
+        if changed == 0 {
+            let existing: Option<(String, Option<String>)> = tx
+                .query_row(
+                    "SELECT status, owner_session FROM tasks WHERE id = ?1",
+                    [id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(map_sqlite)?;
+            return match existing {
+                None => Err(KernelError::NotFound(format!("task `{id}`"))),
+                Some((status, _)) if status == "done" || status == "abandoned" => {
+                    Err(KernelError::Conflict(format!(
+                        "task `{id}` is {status} and cannot be handed off"
+                    )))
+                }
+                Some((_, owner)) => Err(KernelError::Conflict(format!(
+                    "task `{id}` is owned by `{}`, not `{from_session}`",
+                    owner.as_deref().unwrap_or("nobody")
+                ))),
+            };
+        }
+        let message_id = new_id("msg");
+        tx.execute(
+            "INSERT INTO messages (id, from_session, to_session, task_id, kind, body, created_at, read_at)
+             VALUES (?1, ?2, ?3, ?4, 'handoff', ?5, ?6, NULL)",
+            params![message_id, from_session, to_session, id, body, now],
+        )
+        .map_err(map_sqlite)?;
+        let task = tx
+            .query_row(
+                &format!("SELECT {TASK_COLUMNS} FROM tasks WHERE id = ?1"),
+                [id],
+                row_to_task_base,
+            )
+            .map_err(map_sqlite)?;
+        let message = tx
+            .query_row(
+                &format!("SELECT {MESSAGE_COLUMNS} FROM messages WHERE id = ?1"),
+                [&message_id],
+                row_to_message,
+            )
+            .map_err(map_sqlite)?;
+        tx.commit().map_err(map_sqlite)?;
+        let mut task = task;
+        task.dependencies = self.load_task_dependencies(&task.id)?;
+        Ok((task, message))
     }
 
     pub fn add_task_dependency(&self, task_id: &str, depends_on: &str) -> Result<Task> {
@@ -941,6 +1081,46 @@ mod tests {
         assert!(store.add_task_dependency(&a.id, &a.id).is_err());
         let updated = store.add_task_dependency(&b.id, &a.id).unwrap();
         assert_eq!(updated.dependencies, vec![a.id.clone()]);
+    }
+
+    #[test]
+    fn concurrent_claims_have_exactly_one_winner() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("kernel.db");
+        let mut store = Store::open(&db_path).unwrap();
+        let task = store.create_task(&NewTask::new("Contended task")).unwrap();
+        let task_id = task.id.clone();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let mut handles = Vec::new();
+        for index in 0..8 {
+            let db_path = db_path.clone();
+            let task_id = task_id.clone();
+            let barrier = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                let store = Store::open(&db_path).unwrap();
+                barrier.wait();
+                store
+                    .claim_task(&task_id, &format!("ses_{index}"))
+                    .map(|claimed| claimed.owner_session)
+            }));
+        }
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let winners: Vec<_> = results.iter().filter(|r| r.is_ok()).collect();
+        assert_eq!(winners.len(), 1, "exactly one claimant must win");
+        for result in &results {
+            if let Err(err) = result {
+                assert!(
+                    matches!(err, KernelError::Conflict(_)),
+                    "losers should get Conflict, got {err:?}"
+                );
+            }
+        }
+        let final_task = store.get_task(&task_id).unwrap().unwrap();
+        assert!(final_task.owner_session.is_some());
+        assert_eq!(
+            final_task.owner_session,
+            winners[0].as_ref().unwrap().clone()
+        );
     }
 
     #[test]

@@ -230,7 +230,7 @@ pub fn create_task(
 /// inbox. An empty or whitespace-only `note` is replaced with
 /// `"Handoff of task <id>"`.
 pub fn handoff_task(
-    store: &Store,
+    store: &mut Store,
     task_id: &str,
     from_session: &str,
     to_session: &str,
@@ -268,24 +268,15 @@ pub fn handoff_task(
         return Err(KernelError::Conflict("target session is ended".into()));
     }
 
-    // The storage claim rejects a task already owned by another session, so
-    // release first and then claim for the target. Every validation above has
-    // already passed, so the handoff cannot fail on policy grounds mid-way.
-    store.release_task(task_id, from_session)?;
-    let task = store.claim_task(task_id, to_session)?;
-
     let body = if note.trim().is_empty() {
         format!("Handoff of task {task_id}")
     } else {
         note.to_string()
     };
-    let message = store.send_message(
-        from_session,
-        Some(to_session),
-        Some(task_id),
-        MessageKind::Handoff,
-        &body,
-    )?;
+    // Ownership transfer and the handoff message commit atomically so a
+    // concurrent claimant can never observe an unowned task mid-handoff.
+    let (task, message) =
+        store.transfer_task_with_message(task_id, from_session, to_session, &body)?;
 
     record_info(
         store,
@@ -1056,7 +1047,7 @@ mod tests {
         claim_task(&store, &created.task.id, &a.id).unwrap();
 
         // Empty note falls back to a deterministic default body.
-        let handed = handoff_task(&store, &created.task.id, &a.id, &b.id, "   ").unwrap();
+        let handed = handoff_task(&mut store, &created.task.id, &a.id, &b.id, "   ").unwrap();
         assert_eq!(handed.task.id, created.task.id);
         assert_eq!(handed.task.owner_session.as_deref(), Some(b.id.as_str()));
         assert_eq!(handed.task.status, TaskStatus::InProgress);
@@ -1082,7 +1073,8 @@ mod tests {
             .is_empty());
 
         // Non-empty note is preserved and a second handoff sends it back.
-        let back = handoff_task(&store, &created.task.id, &b.id, &a.id, "found the race").unwrap();
+        let back =
+            handoff_task(&mut store, &created.task.id, &b.id, &a.id, "found the race").unwrap();
         assert_eq!(back.task.owner_session.as_deref(), Some(a.id.as_str()));
         assert_eq!(back.message.body, "found the race");
 
@@ -1110,21 +1102,21 @@ mod tests {
 
         // Unknown sessions and self-handoff are rejected.
         assert!(matches!(
-            handoff_task(&store, &task.id, &a.id, "ses_missing", "note"),
+            handoff_task(&mut store, &task.id, &a.id, "ses_missing", "note"),
             Err(KernelError::NotFound(_))
         ));
         assert!(matches!(
-            handoff_task(&store, &task.id, "ses_missing", &b.id, "note"),
+            handoff_task(&mut store, &task.id, "ses_missing", &b.id, "note"),
             Err(KernelError::NotFound(_))
         ));
         assert!(matches!(
-            handoff_task(&store, &task.id, &a.id, &a.id, "note"),
+            handoff_task(&mut store, &task.id, &a.id, &a.id, "note"),
             Err(KernelError::InvalidInput(_))
         ));
 
         // Unowned tasks cannot be handed off.
         assert!(matches!(
-            handoff_task(&store, &task.id, &a.id, &b.id, "note"),
+            handoff_task(&mut store, &task.id, &a.id, &b.id, "note"),
             Err(KernelError::Conflict(_))
         ));
 
@@ -1132,13 +1124,13 @@ mod tests {
 
         // Non-owner cannot hand off.
         assert!(matches!(
-            handoff_task(&store, &task.id, &b.id, &a.id, "note"),
+            handoff_task(&mut store, &task.id, &b.id, &a.id, "note"),
             Err(KernelError::Conflict(_))
         ));
 
         // Ended target session is rejected without releasing ownership.
         end_session(&store, &ended.id).unwrap();
-        let err = handoff_task(&store, &task.id, &a.id, &ended.id, "note").unwrap_err();
+        let err = handoff_task(&mut store, &task.id, &a.id, &ended.id, "note").unwrap_err();
         assert!(matches!(err, KernelError::Conflict(_)));
         assert!(err.to_string().contains("target session is ended"));
         let still = store.get_task(&task.id).unwrap().unwrap();
@@ -1147,7 +1139,7 @@ mod tests {
         // Terminal tasks cannot be handed off.
         complete_task(&store, &task.id, Some(&a.id), "verified").unwrap();
         assert!(matches!(
-            handoff_task(&store, &task.id, &a.id, &b.id, "note"),
+            handoff_task(&mut store, &task.id, &a.id, &b.id, "note"),
             Err(KernelError::Conflict(_))
         ));
 

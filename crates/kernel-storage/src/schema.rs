@@ -1,5 +1,16 @@
 /// Current schema version written to `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
+
+/// Migration from v1 to v2: explicitly mark previously implicit derived
+/// knowledge so indexing only replaces reconstruction-owned rows.
+pub const SCHEMA_V2: &str = r#"
+UPDATE knowledge
+SET owner = 'kern'
+WHERE owner IS NULL
+  AND critical = 0
+  AND provenance IN ('verified_fact', 'inferred', 'unknown')
+  AND (tags LIKE '%"global"%' OR source_path IS NOT NULL);
+"#;
 
 /// Initial schema. Every statement is idempotent so fresh and recovered
 /// databases end up with the same shape.
