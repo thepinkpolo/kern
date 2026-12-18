@@ -86,9 +86,7 @@ impl Store {
                 "SELECT {FILE_COLUMNS} FROM indexed_files ORDER BY path ASC"
             ))
             .map_err(map_sqlite)?;
-        let rows = stmt
-            .query_map([], row_to_file)
-            .map_err(map_sqlite)?;
+        let rows = stmt.query_map([], row_to_file).map_err(map_sqlite)?;
         let mut out = Vec::new();
         for row in rows {
             out.push(row.map_err(map_sqlite)?);
@@ -117,9 +115,7 @@ impl Store {
                 .conn
                 .prepare("SELECT path FROM indexed_files")
                 .map_err(map_sqlite)?;
-            let rows = stmt
-                .query_map([], |row| row.get(0))
-                .map_err(map_sqlite)?;
+            let rows = stmt.query_map([], |row| row.get(0)).map_err(map_sqlite)?;
             let mut out = Vec::new();
             for row in rows {
                 out.push(row.map_err(map_sqlite)?);

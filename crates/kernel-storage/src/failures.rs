@@ -106,7 +106,11 @@ impl Store {
             .map_err(map_sqlite)
     }
 
-    pub fn list_failures(&self, include_resolved: bool, limit: usize) -> Result<Vec<FailureRecord>> {
+    pub fn list_failures(
+        &self,
+        include_resolved: bool,
+        limit: usize,
+    ) -> Result<Vec<FailureRecord>> {
         let sql = if include_resolved {
             format!(
                 "SELECT {FAILURE_COLUMNS} FROM failures ORDER BY count DESC, last_seen DESC LIMIT ?1"
@@ -151,7 +155,10 @@ mod tests {
 
     #[test]
     fn normalization_ignores_digits_and_whitespace() {
-        assert_eq!(normalize_command("  cargo   test   -p x "), "cargo test -p x");
+        assert_eq!(
+            normalize_command("  cargo   test   -p x "),
+            "cargo test -p x"
+        );
         assert_eq!(
             normalize_output("error at line 42\n  test failed: expected 3 got 42\n"),
             "test failed: expected # got #"
@@ -170,11 +177,19 @@ mod tests {
     fn repeated_failures_increment_count() {
         let store = mem();
         let first = store
-            .record_failure("cargo test", "error: assertion failed at line 10", Some("ses_a"))
+            .record_failure(
+                "cargo test",
+                "error: assertion failed at line 10",
+                Some("ses_a"),
+            )
             .unwrap();
         assert_eq!(first.count, 1);
         let second = store
-            .record_failure("cargo test", "error: assertion failed at line 22", Some("ses_b"))
+            .record_failure(
+                "cargo test",
+                "error: assertion failed at line 22",
+                Some("ses_b"),
+            )
             .unwrap();
         assert_eq!(second.count, 2);
         assert_eq!(second.signature, first.signature);

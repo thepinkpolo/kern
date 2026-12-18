@@ -1,4 +1,4 @@
-[package]
+﻿[package]
 name = "kernel-storage"
 description = "SQLite + FTS5 storage layer for KERNEL project state."
 version.workspace = true
@@ -6,9 +6,10 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+rust-version.workspace = true
 
 [dependencies]
-kernel-core.workspace = true
+kernel-core = { path = "../kernel-core", version = "0.1.0" }
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true

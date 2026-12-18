@@ -19,17 +19,7 @@ pub use failures::{failure_signature, normalize_command, normalize_output};
 pub use knowledge::{KnowledgeCounts, KnowledgeFilter};
 pub use schema::SCHEMA_VERSION;
 
-#[cfg(test)]
-mod test_support {
-    use super::Store;
-
-    /// Fresh in-memory store for storage tests.
-    pub fn mem() -> Store {
-        Store::open_in_memory().expect("open in-memory store")
-    }
-}
-
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -72,6 +62,35 @@ impl Store {
         store.configure()?;
         store.migrate()?;
         Ok(store)
+    }
+
+    /// Open an existing database strictly read-only, without running
+    /// migrations or writing pragmas. Used by read-only diagnostics.
+    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        if !path.is_file() {
+            return Err(KernelError::NotFound(format!(
+                "database file {}",
+                path.display()
+            )));
+        }
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(map_sqlite)?;
+        conn.busy_timeout(Duration::from_millis(2000))
+            .map_err(map_sqlite)?;
+        conn.pragma_update(None, "query_only", "ON")
+            .map_err(map_sqlite)?;
+        Ok(Self {
+            conn,
+            path: Some(path.to_path_buf()),
+        })
+    }
+
+    /// Database schema version stored in `PRAGMA user_version`.
+    pub fn schema_version(&self) -> Result<i64> {
+        self.conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(map_sqlite)
     }
 
     /// Database file path, or `None` for in-memory stores.
@@ -142,11 +161,9 @@ impl Store {
     /// Read a value from the `meta` key/value table.
     pub fn get_meta(&self, key: &str) -> Result<Option<String>> {
         self.conn
-            .query_row(
-                "SELECT value FROM meta WHERE key = ?1",
-                [key],
-                |row| row.get(0),
-            )
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
             .optional()
             .map_err(map_sqlite)
     }
@@ -191,20 +208,22 @@ where
 
 pub(crate) fn parse_json(value: String) -> std::result::Result<serde_json::Value, rusqlite::Error> {
     serde_json::from_str(&value).map_err(|err| {
-        rusqlite::Error::FromSqlConversionFailure(
-            0,
-            rusqlite::types::Type::Text,
-            Box::new(err),
-        )
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(err))
     })
 }
 
 pub(crate) fn parse_string_vec(value: String) -> std::result::Result<Vec<String>, rusqlite::Error> {
     serde_json::from_str(&value).map_err(|err| {
-        rusqlite::Error::FromSqlConversionFailure(
-            0,
-            rusqlite::types::Type::Text,
-            Box::new(err),
-        )
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(err))
     })
+}
+
+#[cfg(test)]
+mod test_support {
+    use super::Store;
+
+    /// Fresh in-memory store for storage tests.
+    pub fn mem() -> Store {
+        Store::open_in_memory().expect("open in-memory store")
+    }
 }

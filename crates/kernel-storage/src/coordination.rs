@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use rusqlite::{params, OptionalExtension, Row, Transaction};
+use rusqlite::{params, OptionalExtension, Row};
 
 use kernel_core::ids::{new_id, now_rfc3339, timestamp_after_seconds};
 use kernel_core::models::{
@@ -8,7 +8,7 @@ use kernel_core::models::{
 };
 use kernel_core::{KernelError, Result};
 
-use crate::{map_sqlite, parse_enum, parse_json, parse_string_vec, Store};
+use crate::{map_sqlite, parse_enum, parse_string_vec, Store};
 
 const TASK_COLUMNS: &str = "id, title, description, status, priority, owner_session, created_by, files, evidence, created_at, updated_at, completed_at";
 const LOCK_COLUMNS: &str =
@@ -111,11 +111,7 @@ impl Store {
         let tx = self.conn.transaction().map_err(map_sqlite)?;
         for dep in &deps {
             let exists: Option<i64> = tx
-                .query_row(
-                    "SELECT 1 FROM tasks WHERE id = ?1",
-                    [dep],
-                    |row| row.get(0),
-                )
+                .query_row("SELECT 1 FROM tasks WHERE id = ?1", [dep], |row| row.get(0))
                 .optional()
                 .map_err(map_sqlite)?;
             if exists.is_none() {
@@ -151,7 +147,9 @@ impl Store {
     fn load_task_dependencies(&self, task_id: &str) -> Result<Vec<String>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT depends_on FROM task_dependencies WHERE task_id = ?1 ORDER BY depends_on")
+            .prepare(
+                "SELECT depends_on FROM task_dependencies WHERE task_id = ?1 ORDER BY depends_on",
+            )
             .map_err(map_sqlite)?;
         let rows = stmt
             .query_map([task_id], |row| row.get(0))
@@ -629,7 +627,9 @@ impl Store {
         .map_err(map_sqlite)?;
         let lock = tx
             .query_row(
-                &format!("SELECT {LOCK_COLUMNS} FROM locks WHERE resource = ?1 AND session_id = ?2"),
+                &format!(
+                    "SELECT {LOCK_COLUMNS} FROM locks WHERE resource = ?1 AND session_id = ?2"
+                ),
                 params![resource, session_id],
                 row_to_lock,
             )
@@ -662,7 +662,9 @@ impl Store {
         }
         self.conn
             .query_row(
-                &format!("SELECT {LOCK_COLUMNS} FROM locks WHERE resource = ?1 AND session_id = ?2"),
+                &format!(
+                    "SELECT {LOCK_COLUMNS} FROM locks WHERE resource = ?1 AND session_id = ?2"
+                ),
                 params![resource, session_id],
                 row_to_lock,
             )
@@ -816,9 +818,7 @@ impl Store {
         if unread_only {
             sql.push_str(" AND read_at IS NULL");
         }
-        sql.push_str(&format!(
-            " ORDER BY created_at ASC, id ASC LIMIT {limit}"
-        ));
+        sql.push_str(&format!(" ORDER BY created_at ASC, id ASC LIMIT {limit}"));
         let mut stmt = self.conn.prepare(&sql).map_err(map_sqlite)?;
         let rows = stmt
             .query_map(rusqlite::params_from_iter(values), row_to_message)
@@ -864,10 +864,6 @@ impl Store {
     }
 }
 
-/// Placeholder function to keep `Transaction` import used across cfgs.
-#[allow(dead_code)]
-fn _tx_type_hint(_tx: &Transaction<'_>) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -890,12 +886,16 @@ mod tests {
 
         // Evidence is mandatory.
         assert!(store.complete_task(&a.id, None, "   ").is_err());
-        let done = store.complete_task(&a.id, None, "cargo test -p kernel-storage").unwrap();
+        let done = store
+            .complete_task(&a.id, None, "cargo test -p kernel-storage")
+            .unwrap();
         assert_eq!(done.status, TaskStatus::Done);
-        assert_eq!(done.completed_at.is_some(), true);
+        assert!(done.completed_at.is_some());
 
         // Terminal tasks cannot change.
-        assert!(store.set_task_status(&a.id, TaskStatus::Open, None, None).is_err());
+        assert!(store
+            .set_task_status(&a.id, TaskStatus::Open, None, None)
+            .is_err());
 
         let done = store.complete_task(&b.id, None, "cli added").unwrap();
         assert_eq!(done.status, TaskStatus::Done);
@@ -946,8 +946,13 @@ mod tests {
     #[test]
     fn duplicate_title_detection() {
         let mut store = mem();
-        store.create_task(&NewTask::new("Fix  Login   Bug")).unwrap();
-        assert!(store.find_active_by_title("fix login bug").unwrap().is_some());
+        store
+            .create_task(&NewTask::new("Fix  Login   Bug"))
+            .unwrap();
+        assert!(store
+            .find_active_by_title("fix login bug")
+            .unwrap()
+            .is_some());
     }
 
     #[test]
@@ -972,10 +977,16 @@ mod tests {
         assert_eq!(store.lock_holders("file:src/lib.rs").unwrap().len(), 2);
 
         // Release both shared holders, then exclusive succeeds.
-        drop(store.release_lock("file:src/lib.rs", "ses_a").unwrap());
-        drop(store.release_lock("file:src/lib.rs", "ses_b").unwrap());
+        store.release_lock("file:src/lib.rs", "ses_a").unwrap();
+        store.release_lock("file:src/lib.rs", "ses_b").unwrap();
         let exclusive = store
-            .acquire_lock("file:src/lib.rs", "ses_c", LockMode::Exclusive, Some("edit"), 60)
+            .acquire_lock(
+                "file:src/lib.rs",
+                "ses_c",
+                LockMode::Exclusive,
+                Some("edit"),
+                60,
+            )
             .unwrap();
         assert_eq!(exclusive.mode, LockMode::Exclusive);
         assert!(store
@@ -1015,7 +1026,7 @@ mod tests {
 
     #[test]
     fn project_scoped_messaging() {
-        let mut store = mem();
+        let store = mem();
         let a = store
             .register_session(&kernel_core::models::NewSession::new("claude-code"))
             .unwrap();
@@ -1027,10 +1038,22 @@ mod tests {
             .unwrap();
 
         let dm = store
-            .send_message(&a.id, Some(&b.id), None, MessageKind::Finding, "Found bug in parser")
+            .send_message(
+                &a.id,
+                Some(&b.id),
+                None,
+                MessageKind::Finding,
+                "Found bug in parser",
+            )
             .unwrap();
         store
-            .send_message(&a.id, None, None, MessageKind::Update, "Heads up: API changed")
+            .send_message(
+                &a.id,
+                None,
+                None,
+                MessageKind::Update,
+                "Heads up: API changed",
+            )
             .unwrap();
 
         let inbox_b = store.list_messages(Some(&b.id), true, 20).unwrap();

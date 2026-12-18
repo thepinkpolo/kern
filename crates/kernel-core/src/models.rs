@@ -632,13 +632,7 @@ mod tests {
 
     #[test]
     fn provenance_confidences_are_sane_for_builders() {
-        let inferred = NewKnowledge::inferred(
-            KnowledgeKind::Architecture,
-            "t",
-            "c",
-            None,
-            0.99,
-        );
+        let inferred = NewKnowledge::inferred(KnowledgeKind::Architecture, "t", "c", None, 0.99);
         assert_eq!(inferred.confidence, Some(0.9));
         assert_eq!(inferred.provenance, Provenance::Inferred);
     }

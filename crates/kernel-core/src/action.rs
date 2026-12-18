@@ -91,10 +91,7 @@ mod tests {
     #[test]
     fn action_kind_round_trips() {
         for action in ActionKind::ALL {
-            assert_eq!(
-                action.as_str().parse::<ActionKind>().unwrap(),
-                action
-            );
+            assert_eq!(action.as_str().parse::<ActionKind>().unwrap(), action);
         }
         assert_eq!(parse_action_kind("*").unwrap(), None);
         assert!(parse_action_kind("bogus").is_err());

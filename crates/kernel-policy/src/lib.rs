@@ -1,1 +1,1125 @@
-﻿//! Deterministic policy engine for protected paths, commands, dependencies and project rules.
+//! Deterministic policy engine for KERNEL.
+//!
+//! The engine evaluates an [`Action`] (a file write, a shell command, a
+//! dependency addition, a deploy or a network call) against a
+//! [`PolicySection`] loaded from the trusted project configuration and returns
+//! a [`PolicyDecision`].
+//!
+//! # Guarantees and limits
+//!
+//! * Evaluation is pure and deterministic: it reads only the compiled policy
+//!   and the action. It never executes commands, touches the filesystem or
+//!   trusts action metadata.
+//! * Precedence is fixed: any `deny` wins, then any `require_approval`, then
+//!   `allow`; rules with the `audit` effect never change the outcome and only
+//!   set [`PolicyDecision::audit_only`] when nothing else matched.
+//! * Policies are **advisory** unless a blocking-capable adapter enforces the
+//!   decision. KERNEL can always tell the developer what it decided, but an
+//!   adapter that does not consult the engine is outside its control.
+
+use std::fmt;
+use std::str::FromStr;
+
+use globset::{GlobBuilder, GlobMatcher};
+use serde::{Deserialize, Serialize};
+
+use kernel_core::action::{normalize_rel_path, parse_action_kind, ActionKind};
+use kernel_core::config::{PolicyRule, PolicySection};
+use kernel_core::error::{KernelError, Result};
+
+/// Wildcard rule-id labels for the built-in pattern lists.
+pub const RULE_PROTECTED_PATHS: &str = "protected_paths";
+pub const RULE_RESTRICTED_COMMANDS: &str = "restricted_commands";
+pub const RULE_APPROVAL_COMMANDS: &str = "approval_commands";
+pub const RULE_RESTRICTED_DEPENDENCIES: &str = "restricted_dependencies";
+
+/// An operation an agent is about to perform.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Action {
+    pub kind: ActionKind,
+    /// Path, command line, dependency name, deploy target or host, depending
+    /// on `kind`.
+    pub target: String,
+    /// Session that requested the action, when known.
+    pub session_id: Option<String>,
+    /// Opaque caller metadata. Never interpreted by the engine.
+    pub metadata: serde_json::Value,
+}
+
+impl Action {
+    pub fn new(kind: ActionKind, target: impl Into<String>) -> Self {
+        Self {
+            kind,
+            target: target.into(),
+            session_id: None,
+            metadata: serde_json::Value::Null,
+        }
+    }
+
+    pub fn with_session(mut self, id: impl Into<String>) -> Self {
+        self.session_id = Some(id.into());
+        self
+    }
+
+    pub fn with_metadata(mut self, value: serde_json::Value) -> Self {
+        self.metadata = value;
+        self
+    }
+}
+
+/// Final effect of evaluating a policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Effect {
+    Allow,
+    RequireApproval,
+    Deny,
+}
+
+impl Effect {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Effect::Allow => "allow",
+            Effect::RequireApproval => "require_approval",
+            Effect::Deny => "deny",
+        }
+    }
+
+    /// Only a plain `allow` permits execution without further steps.
+    pub fn permits_execution(self) -> bool {
+        matches!(self, Effect::Allow)
+    }
+}
+
+impl fmt::Display for Effect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Effect configured on an individual rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleEffect {
+    Allow,
+    Deny,
+    RequireApproval,
+    Audit,
+}
+
+impl RuleEffect {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RuleEffect::Allow => "allow",
+            RuleEffect::Deny => "deny",
+            RuleEffect::RequireApproval => "require_approval",
+            RuleEffect::Audit => "audit",
+        }
+    }
+}
+
+impl fmt::Display for RuleEffect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for RuleEffect {
+    type Err = KernelError;
+
+    fn from_str(value: &str) -> Result<Self> {
+        let normalized = value.trim().to_ascii_lowercase().replace(['-', ' '], "_");
+        match normalized.as_str() {
+            "allow" => Ok(RuleEffect::Allow),
+            "deny" => Ok(RuleEffect::Deny),
+            "require_approval" | "approval" | "requireapproval" => Ok(RuleEffect::RequireApproval),
+            "audit" => Ok(RuleEffect::Audit),
+            other => Err(KernelError::InvalidInput(format!(
+                "unknown policy rule effect `{other}`"
+            ))),
+        }
+    }
+}
+
+/// A rule that contributed to a decision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MatchedRule {
+    pub rule_id: String,
+    pub description: String,
+    pub effect: RuleEffect,
+    /// The glob pattern that matched, or `*` for catch-all explicit rules.
+    pub detail: String,
+}
+
+/// Result of evaluating one action.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PolicyDecision {
+    pub action_kind: ActionKind,
+    pub target: String,
+    pub effect: Effect,
+    pub permits_execution: bool,
+    pub matched_rules: Vec<MatchedRule>,
+    pub reason: String,
+    /// True only when the match set consisted solely of `audit` rules.
+    pub audit_only: bool,
+}
+
+/// Human-readable description of one configured rule, used by
+/// `kernel policies list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyRuleSummary {
+    pub rule_id: String,
+    pub description: String,
+    pub effect: RuleEffect,
+    /// `builtin` for the policy lists, `config` for explicit `[[policy.rules]]`.
+    pub source: String,
+}
+
+/// Paths use strict glob semantics (`*` does not cross `/`), while command and
+/// dependency patterns use loose semantics (`*` matches any characters,
+/// including `/`), because commands and package names are not file paths.
+#[derive(Debug, Clone)]
+struct Pattern {
+    raw: String,
+    strict: Vec<GlobMatcher>,
+    loose: Vec<GlobMatcher>,
+}
+
+impl Pattern {
+    fn compile(raw: &str) -> Result<Self> {
+        let mut strict = vec![build_matcher(raw, true)?];
+        // `**/.env` should also match a root-level `.env`.
+        if let Some(stripped) = raw.strip_prefix("**/") {
+            if !stripped.is_empty() {
+                strict.push(build_matcher(stripped, true)?);
+            }
+        }
+        let loose = vec![build_matcher(raw, false)?];
+        Ok(Self {
+            raw: raw.to_string(),
+            strict,
+            loose,
+        })
+    }
+
+    fn is_match_path(&self, value: &str) -> bool {
+        self.strict.iter().any(|matcher| matcher.is_match(value))
+    }
+
+    fn is_match_text(&self, value: &str) -> bool {
+        self.loose.iter().any(|matcher| matcher.is_match(value))
+    }
+}
+
+fn build_matcher(pattern: &str, literal_separator: bool) -> Result<GlobMatcher> {
+    GlobBuilder::new(pattern)
+        .literal_separator(literal_separator)
+        .backslash_escape(false)
+        .build()
+        .map(|glob| glob.compile_matcher())
+        .map_err(|err| KernelError::Config(format!("invalid policy glob `{pattern}`: {err}")))
+}
+
+fn compile_patterns(patterns: &[String], field: &str) -> Result<Vec<Pattern>> {
+    patterns
+        .iter()
+        .map(|pattern| {
+            Pattern::compile(pattern).map_err(|err| match err {
+                KernelError::Config(message) => {
+                    KernelError::Config(format!("policy.{field}: {message}"))
+                }
+                other => other,
+            })
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone)]
+struct CompiledRule {
+    id: String,
+    description: String,
+    /// `None` means the rule applies to every action kind.
+    action: Option<ActionKind>,
+    effect: RuleEffect,
+    /// `None` means the rule applies to every target.
+    target: Option<Pattern>,
+    target_detail: String,
+}
+
+/// Compiled, immutable policy ready for repeated evaluation.
+#[derive(Debug, Clone)]
+pub struct PolicyEngine {
+    protected_paths: Vec<Pattern>,
+    restricted_commands: Vec<Pattern>,
+    approval_commands: Vec<Pattern>,
+    restricted_dependencies: Vec<Pattern>,
+    explicit: Vec<CompiledRule>,
+}
+
+impl PolicyEngine {
+    /// Compile a policy section. Invalid globs, effects, actions or targets are
+    /// rejected with [`KernelError::Config`].
+    pub fn new(section: &PolicySection) -> Result<Self> {
+        let protected_paths = compile_patterns(&section.protected_paths, RULE_PROTECTED_PATHS)?;
+        let restricted_commands =
+            compile_patterns(&section.restricted_commands, RULE_RESTRICTED_COMMANDS)?;
+        let approval_commands =
+            compile_patterns(&section.approval_commands, RULE_APPROVAL_COMMANDS)?;
+        let restricted_dependencies = compile_patterns(
+            &section.restricted_dependencies,
+            RULE_RESTRICTED_DEPENDENCIES,
+        )?;
+
+        let mut explicit = Vec::with_capacity(section.rules.len());
+        for rule in &section.rules {
+            explicit.push(compile_rule(rule)?);
+        }
+
+        Ok(Self {
+            protected_paths,
+            restricted_commands,
+            approval_commands,
+            restricted_dependencies,
+            explicit,
+        })
+    }
+
+    /// Number of active patterns and explicit rules.
+    pub fn rule_count(&self) -> usize {
+        self.protected_paths.len()
+            + self.restricted_commands.len()
+            + self.approval_commands.len()
+            + self.restricted_dependencies.len()
+            + self.explicit.len()
+    }
+
+    /// List built-in pattern rules followed by explicit rules in config order.
+    pub fn summary(&self) -> Vec<PolicyRuleSummary> {
+        let mut out = Vec::with_capacity(self.rule_count());
+        let mut push_list =
+            |rule_id: &str, effect: RuleEffect, label: &str, patterns: &[Pattern]| {
+                for pattern in patterns {
+                    out.push(PolicyRuleSummary {
+                        rule_id: rule_id.to_string(),
+                        description: format!("{label} `{}`", pattern.raw),
+                        effect,
+                        source: "builtin".to_string(),
+                    });
+                }
+            };
+        push_list(
+            RULE_PROTECTED_PATHS,
+            RuleEffect::Deny,
+            "Protected path pattern",
+            &self.protected_paths,
+        );
+        push_list(
+            RULE_RESTRICTED_COMMANDS,
+            RuleEffect::Deny,
+            "Restricted command pattern",
+            &self.restricted_commands,
+        );
+        push_list(
+            RULE_APPROVAL_COMMANDS,
+            RuleEffect::RequireApproval,
+            "Approval command pattern",
+            &self.approval_commands,
+        );
+        push_list(
+            RULE_RESTRICTED_DEPENDENCIES,
+            RuleEffect::Deny,
+            "Restricted dependency pattern",
+            &self.restricted_dependencies,
+        );
+        for rule in &self.explicit {
+            out.push(PolicyRuleSummary {
+                rule_id: rule.id.clone(),
+                description: rule.description.clone(),
+                effect: rule.effect,
+                source: "config".to_string(),
+            });
+        }
+        out
+    }
+
+    /// Evaluate one action against the compiled policy.
+    pub fn evaluate(&self, action: &Action) -> PolicyDecision {
+        let targets = target_variants(action.kind, &action.target);
+        let path_semantics = matches!(action.kind, ActionKind::FileWrite | ActionKind::FileDelete);
+        let mut matched: Vec<MatchedRule> = Vec::new();
+
+        match action.kind {
+            ActionKind::FileWrite | ActionKind::FileDelete => {
+                for pattern in &self.protected_paths {
+                    if matches_any(pattern, &targets.variants, true) {
+                        matched.push(MatchedRule {
+                            rule_id: RULE_PROTECTED_PATHS.to_string(),
+                            description: "Path is protected against writes and deletes".to_string(),
+                            effect: RuleEffect::Deny,
+                            detail: pattern.raw.clone(),
+                        });
+                    }
+                }
+            }
+            ActionKind::Command => {
+                for pattern in &self.restricted_commands {
+                    if matches_any(pattern, &targets.variants, false) {
+                        matched.push(MatchedRule {
+                            rule_id: RULE_RESTRICTED_COMMANDS.to_string(),
+                            description: "Command is restricted".to_string(),
+                            effect: RuleEffect::Deny,
+                            detail: pattern.raw.clone(),
+                        });
+                    }
+                }
+                for pattern in &self.approval_commands {
+                    if matches_any(pattern, &targets.variants, false) {
+                        matched.push(MatchedRule {
+                            rule_id: RULE_APPROVAL_COMMANDS.to_string(),
+                            description: "Command requires explicit approval".to_string(),
+                            effect: RuleEffect::RequireApproval,
+                            detail: pattern.raw.clone(),
+                        });
+                    }
+                }
+            }
+            ActionKind::DependencyAdd => {
+                for pattern in &self.restricted_dependencies {
+                    if matches_any(pattern, &targets.variants, false) {
+                        matched.push(MatchedRule {
+                            rule_id: RULE_RESTRICTED_DEPENDENCIES.to_string(),
+                            description: "Dependency is restricted".to_string(),
+                            effect: RuleEffect::Deny,
+                            detail: pattern.raw.clone(),
+                        });
+                    }
+                }
+            }
+            ActionKind::Deploy | ActionKind::Network => {}
+        }
+
+        for rule in &self.explicit {
+            if let Some(kind) = rule.action {
+                if kind != action.kind {
+                    continue;
+                }
+            }
+            let target_matches = match &rule.target {
+                None => true,
+                Some(pattern) => matches_any(pattern, &targets.variants, path_semantics),
+            };
+            if !target_matches {
+                continue;
+            }
+            matched.push(MatchedRule {
+                rule_id: rule.id.clone(),
+                description: rule.description.clone(),
+                effect: rule.effect,
+                detail: rule.target_detail.clone(),
+            });
+        }
+
+        let deny_rules = rules_with_effect(&matched, RuleEffect::Deny);
+        let approval_rules = rules_with_effect(&matched, RuleEffect::RequireApproval);
+        let allow_rules = rules_with_effect(&matched, RuleEffect::Allow);
+        let audit_rules = rules_with_effect(&matched, RuleEffect::Audit);
+
+        let (effect, reason, audit_only) = if !deny_rules.is_empty() {
+            (
+                Effect::Deny,
+                format!("denied by {}", describe_rules(&deny_rules)),
+                false,
+            )
+        } else if !approval_rules.is_empty() {
+            (
+                Effect::RequireApproval,
+                format!("approval required by {}", describe_rules(&approval_rules)),
+                false,
+            )
+        } else if !allow_rules.is_empty() {
+            (
+                Effect::Allow,
+                format!("allowed by {}", describe_rules(&allow_rules)),
+                false,
+            )
+        } else if !audit_rules.is_empty() {
+            (
+                Effect::Allow,
+                format!("audit only: {}", describe_rules(&audit_rules)),
+                true,
+            )
+        } else {
+            (Effect::Allow, "no policy rule matched".to_string(), false)
+        };
+
+        PolicyDecision {
+            action_kind: action.kind,
+            target: targets.display,
+            effect,
+            permits_execution: effect.permits_execution(),
+            matched_rules: matched,
+            reason,
+            audit_only,
+        }
+    }
+}
+
+fn compile_rule(rule: &PolicyRule) -> Result<CompiledRule> {
+    if rule.id.trim().is_empty() {
+        return Err(KernelError::Config(
+            "policy rule id must not be empty".into(),
+        ));
+    }
+    let effect = rule.effect.parse::<RuleEffect>().map_err(|_| {
+        KernelError::Config(format!(
+            "policy rule `{}` has invalid effect `{}`",
+            rule.id, rule.effect
+        ))
+    })?;
+    let action = parse_action_kind(&rule.action).map_err(|err| {
+        KernelError::Config(format!(
+            "policy rule `{}` has invalid action `{}`: {err}",
+            rule.id, rule.action
+        ))
+    })?;
+    let trimmed_target = rule.target.trim();
+    let (target, target_detail) = if trimmed_target.is_empty() || trimmed_target == "*" {
+        (None, "*".to_string())
+    } else {
+        let pattern = Pattern::compile(trimmed_target).map_err(|err| match err {
+            KernelError::Config(message) => KernelError::Config(format!(
+                "policy rule `{}` has invalid target `{}`: {message}",
+                rule.id, rule.target
+            )),
+            other => other,
+        })?;
+        (Some(pattern), trimmed_target.to_string())
+    };
+    Ok(CompiledRule {
+        id: rule.id.clone(),
+        description: rule.description.clone(),
+        action,
+        effect,
+        target,
+        target_detail,
+    })
+}
+
+fn matches_any(pattern: &Pattern, variants: &[String], path_semantics: bool) -> bool {
+    variants.iter().any(|variant| {
+        if path_semantics {
+            pattern.is_match_path(variant)
+        } else {
+            pattern.is_match_text(variant)
+        }
+    })
+}
+
+fn rules_with_effect(matched: &[MatchedRule], effect: RuleEffect) -> Vec<&MatchedRule> {
+    matched
+        .iter()
+        .filter(|rule| rule.effect == effect)
+        .collect()
+}
+
+fn describe_rules(rules: &[&MatchedRule]) -> String {
+    rules
+        .iter()
+        .map(|rule| {
+            if rule.detail.is_empty() || rule.detail == "*" {
+                rule.rule_id.clone()
+            } else {
+                format!("{} ({})", rule.rule_id, rule.detail)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+struct TargetVariants {
+    display: String,
+    variants: Vec<String>,
+}
+
+fn push_unique(variants: &mut Vec<String>, value: &str) {
+    if !value.is_empty() && !variants.iter().any(|existing| existing == value) {
+        variants.push(value.to_string());
+    }
+}
+
+fn target_variants(kind: ActionKind, target: &str) -> TargetVariants {
+    let mut variants: Vec<String> = Vec::new();
+    let display = match kind {
+        ActionKind::FileWrite | ActionKind::FileDelete => {
+            let normalized = normalize_rel_path(target);
+            push_unique(&mut variants, &normalized);
+            normalized
+        }
+        ActionKind::Command => {
+            let full = collapse_whitespace(target);
+            push_unique(&mut variants, &full);
+            if let Some(stripped) = strip_leading_sudo(&full) {
+                push_unique(&mut variants, stripped);
+            }
+            for segment in command_segments(target) {
+                push_unique(&mut variants, &segment);
+                if let Some(stripped) = strip_leading_sudo(&segment) {
+                    push_unique(&mut variants, stripped);
+                }
+            }
+            full
+        }
+        ActionKind::DependencyAdd => {
+            let normalized = target.trim().to_ascii_lowercase();
+            push_unique(&mut variants, &normalized);
+            normalized
+        }
+        ActionKind::Deploy | ActionKind::Network => {
+            let normalized = target.trim().to_string();
+            push_unique(&mut variants, &normalized);
+            normalized
+        }
+    };
+    TargetVariants { display, variants }
+}
+
+/// Collapse every whitespace run to a single space and trim the ends.
+fn collapse_whitespace(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Return the command with a single leading `sudo ` removed, when present.
+fn strip_leading_sudo(command: &str) -> Option<&str> {
+    command
+        .strip_prefix("sudo ")
+        .map(str::trim_start)
+        .filter(|rest| !rest.is_empty())
+}
+
+/// Split a raw command line into normalized segments separated by `&&`, `||`,
+/// `;`, `|` or newlines. Single `&` is not treated as a separator.
+fn command_segments(raw: &str) -> Vec<String> {
+    let mut segments = Vec::new();
+    let mut current = String::new();
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let is_separator = match ch {
+            '&' => {
+                if chars.peek() == Some(&'&') {
+                    chars.next();
+                    true
+                } else {
+                    false
+                }
+            }
+            '|' => {
+                if chars.peek() == Some(&'|') {
+                    chars.next();
+                }
+                true
+            }
+            ';' | '\n' | '\r' => true,
+            _ => false,
+        };
+        if is_separator {
+            if !current.is_empty() {
+                segments.push(std::mem::take(&mut current));
+            }
+        } else {
+            current.push(ch);
+        }
+    }
+    if !current.is_empty() {
+        segments.push(current);
+    }
+    segments
+        .into_iter()
+        .map(|segment| collapse_whitespace(&segment))
+        .filter(|segment| !segment.is_empty())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kernel_core::config::PolicyRule;
+
+    fn policy_with(
+        protected: &[&str],
+        restricted: &[&str],
+        approval: &[&str],
+        dependencies: &[&str],
+        rules: Vec<PolicyRule>,
+    ) -> PolicySection {
+        PolicySection {
+            protected_paths: protected.iter().map(|s| s.to_string()).collect(),
+            restricted_commands: restricted.iter().map(|s| s.to_string()).collect(),
+            approval_commands: approval.iter().map(|s| s.to_string()).collect(),
+            restricted_dependencies: dependencies.iter().map(|s| s.to_string()).collect(),
+            rules,
+        }
+    }
+
+    fn evaluate(engine: &PolicyEngine, kind: ActionKind, target: &str) -> PolicyDecision {
+        engine.evaluate(&Action::new(kind, target))
+    }
+
+    #[test]
+    fn protected_paths_deny_writes_and_deletes() {
+        let section = policy_with(&[".env", "**/.env", "config/*.toml"], &[], &[], &[], vec![]);
+        let engine = PolicyEngine::new(&section).unwrap();
+
+        let nested = evaluate(&engine, ActionKind::FileWrite, "config/.env");
+        assert_eq!(nested.effect, Effect::Deny);
+        assert!(!nested.permits_execution);
+        assert_eq!(nested.action_kind, ActionKind::FileWrite);
+        assert_eq!(nested.target, "config/.env");
+        assert_eq!(nested.matched_rules.len(), 1);
+        assert_eq!(nested.matched_rules[0].rule_id, "protected_paths");
+        assert_eq!(nested.matched_rules[0].effect, RuleEffect::Deny);
+        assert_eq!(nested.matched_rules[0].detail, "**/.env");
+        assert_eq!(nested.reason, "denied by protected_paths (**/.env)");
+        assert!(!nested.audit_only);
+
+        // `**/` patterns also match at the project root.
+        let root = evaluate(&engine, ActionKind::FileDelete, ".env");
+        assert_eq!(root.effect, Effect::Deny);
+        assert!(!root.permits_execution);
+        let details: Vec<&str> = root
+            .matched_rules
+            .iter()
+            .map(|rule| rule.detail.as_str())
+            .collect();
+        assert_eq!(details, vec![".env", "**/.env"]);
+
+        // Windows separators are normalized before matching.
+        let windows = evaluate(&engine, ActionKind::FileWrite, "config\\settings.toml");
+        assert_eq!(windows.effect, Effect::Deny);
+        assert_eq!(windows.target, "config/settings.toml");
+        assert_eq!(windows.matched_rules[0].detail, "config/*.toml");
+
+        let allowed = evaluate(&engine, ActionKind::FileWrite, "src/lib.rs");
+        assert_eq!(allowed.effect, Effect::Allow);
+        assert!(allowed.permits_execution);
+        assert!(allowed.matched_rules.is_empty());
+        assert_eq!(allowed.reason, "no policy rule matched");
+    }
+
+    #[test]
+    fn restricted_commands_are_denied_including_compounds_and_sudo() {
+        let engine = PolicyEngine::new(&PolicySection::default()).unwrap();
+
+        let direct = evaluate(&engine, ActionKind::Command, "rm -rf /");
+        assert_eq!(direct.effect, Effect::Deny);
+        assert_eq!(direct.matched_rules[0].rule_id, "restricted_commands");
+        assert_eq!(direct.matched_rules[0].detail, "rm -rf /");
+
+        let compound = evaluate(&engine, ActionKind::Command, "cd / && rm -rf /");
+        assert_eq!(compound.effect, Effect::Deny);
+        assert!(compound
+            .matched_rules
+            .iter()
+            .any(|rule| rule.rule_id == "restricted_commands" && rule.detail == "rm -rf /"));
+
+        let piped = evaluate(&engine, ActionKind::Command, "echo hi | sudo rm -rf /");
+        assert_eq!(piped.effect, Effect::Deny);
+
+        let sudo = evaluate(&engine, ActionKind::Command, "sudo rm -rf /");
+        assert_eq!(sudo.effect, Effect::Deny);
+
+        let newline = evaluate(&engine, ActionKind::Command, "echo hi\nrm -rf /");
+        assert_eq!(newline.effect, Effect::Deny);
+
+        let harmless = evaluate(&engine, ActionKind::Command, "ls -la");
+        assert_eq!(harmless.effect, Effect::Allow);
+        assert!(harmless.matched_rules.is_empty());
+        assert_eq!(harmless.reason, "no policy rule matched");
+    }
+
+    #[test]
+    fn approval_commands_use_segments_and_normalized_whitespace() {
+        let engine = PolicyEngine::new(&PolicySection::default()).unwrap();
+
+        let push = evaluate(&engine, ActionKind::Command, "git   push origin main");
+        assert_eq!(push.effect, Effect::RequireApproval);
+        assert!(!push.permits_execution);
+        assert_eq!(push.target, "git push origin main");
+        assert_eq!(push.matched_rules[0].rule_id, "approval_commands");
+        assert_eq!(push.matched_rules[0].detail, "git push*");
+
+        let chained = evaluate(
+            &engine,
+            ActionKind::Command,
+            "echo ok; git push origin main",
+        );
+        assert_eq!(chained.effect, Effect::RequireApproval);
+
+        let sudo = evaluate(&engine, ActionKind::Command, "sudo git push origin main");
+        assert_eq!(sudo.effect, Effect::RequireApproval);
+
+        let deploy = evaluate(&engine, ActionKind::Command, "deploy staging");
+        assert_eq!(deploy.effect, Effect::RequireApproval);
+    }
+
+    #[test]
+    fn deny_wins_over_approval_for_force_push() {
+        let engine = PolicyEngine::new(&PolicySection::default()).unwrap();
+        let force = evaluate(&engine, ActionKind::Command, "git push --force origin main");
+        assert_eq!(force.effect, Effect::Deny);
+        assert!(!force.permits_execution);
+        let ids: Vec<&str> = force
+            .matched_rules
+            .iter()
+            .map(|rule| rule.rule_id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["restricted_commands", "approval_commands"]);
+        assert_eq!(
+            force.reason,
+            "denied by restricted_commands (git push --force*)"
+        );
+    }
+
+    #[test]
+    fn restricted_dependencies_are_case_insensitive() {
+        let section = policy_with(&[], &[], &[], &["lodash*", "evil-pkg", "@bad/*"], vec![]);
+        let engine = PolicyEngine::new(&section).unwrap();
+
+        let padded = evaluate(&engine, ActionKind::DependencyAdd, "  LODASH  ");
+        assert_eq!(padded.effect, Effect::Deny);
+        assert_eq!(padded.target, "lodash");
+        assert_eq!(padded.matched_rules[0].rule_id, "restricted_dependencies");
+        assert_eq!(padded.matched_rules[0].detail, "lodash*");
+
+        let exact = evaluate(&engine, ActionKind::DependencyAdd, "Evil-Pkg");
+        assert_eq!(exact.effect, Effect::Deny);
+
+        let scoped = evaluate(&engine, ActionKind::DependencyAdd, "@bad/thing");
+        assert_eq!(scoped.effect, Effect::Deny);
+
+        let allowed = evaluate(&engine, ActionKind::DependencyAdd, "serde");
+        assert_eq!(allowed.effect, Effect::Allow);
+        assert!(allowed.permits_execution);
+        assert!(allowed.matched_rules.is_empty());
+
+        // A wildcard restricts scoped packages too; `*` is not limited by `/`.
+        let star = PolicyEngine::new(&policy_with(&[], &[], &[], &["*"], vec![])).unwrap();
+        let scoped_star = evaluate(&star, ActionKind::DependencyAdd, "@scope/pkg");
+        assert_eq!(scoped_star.effect, Effect::Deny);
+        assert_eq!(scoped_star.matched_rules[0].detail, "*");
+    }
+
+    #[test]
+    fn deploy_and_network_have_no_builtin_restrictions() {
+        let engine = PolicyEngine::new(&PolicySection::default()).unwrap();
+        let deploy = evaluate(&engine, ActionKind::Deploy, "production");
+        assert_eq!(deploy.effect, Effect::Allow);
+        assert!(deploy.matched_rules.is_empty());
+        assert_eq!(deploy.reason, "no policy rule matched");
+
+        let network = evaluate(&engine, ActionKind::Network, "https://example.com");
+        assert_eq!(network.effect, Effect::Allow);
+        assert!(network.matched_rules.is_empty());
+    }
+
+    #[test]
+    fn explicit_rules_apply_with_wildcards_and_globs() {
+        let rules = vec![
+            PolicyRule::new(
+                "allow-example",
+                "Allow example API",
+                "network",
+                "*.example.com",
+                "allow",
+            ),
+            PolicyRule::new("audit-deploy", "Audit deploys", "deploy", "*", "audit"),
+            PolicyRule::new("audit-network", "Audit all network", "*", "", "audit"),
+            PolicyRule::new(
+                "deny-network",
+                "Deny internal hosts",
+                "network",
+                "internal.*",
+                "deny",
+            ),
+        ];
+        let engine = PolicyEngine::new(&policy_with(&[], &[], &[], &[], rules)).unwrap();
+
+        let allowed = evaluate(&engine, ActionKind::Network, "api.example.com");
+        assert_eq!(allowed.effect, Effect::Allow);
+        assert!(allowed.permits_execution);
+        assert!(!allowed.audit_only);
+        assert_eq!(allowed.reason, "allowed by allow-example (*.example.com)");
+        assert_eq!(allowed.matched_rules.len(), 2);
+        assert_eq!(allowed.matched_rules[0].rule_id, "allow-example");
+        assert_eq!(allowed.matched_rules[1].rule_id, "audit-network");
+
+        let denied = evaluate(&engine, ActionKind::Network, "internal.corp");
+        assert_eq!(denied.effect, Effect::Deny);
+        assert_eq!(denied.reason, "denied by deny-network (internal.*)");
+
+        let audited = evaluate(&engine, ActionKind::Network, "other.org");
+        assert_eq!(audited.effect, Effect::Allow);
+        assert!(audited.permits_execution);
+        assert!(audited.audit_only);
+        assert_eq!(audited.reason, "audit only: audit-network");
+
+        let deploy = evaluate(&engine, ActionKind::Deploy, "production");
+        assert_eq!(deploy.effect, Effect::Allow);
+        assert!(deploy.audit_only);
+        assert_eq!(deploy.matched_rules.len(), 2);
+        assert_eq!(deploy.matched_rules[0].rule_id, "audit-deploy");
+        assert_eq!(deploy.matched_rules[1].rule_id, "audit-network");
+
+        // The wildcard-action, catch-all-target audit rule also observes file
+        // writes, but never blocks them.
+        let write = evaluate(&engine, ActionKind::FileWrite, "src/lib.rs");
+        assert_eq!(write.effect, Effect::Allow);
+        assert!(write.permits_execution);
+        assert!(write.audit_only);
+        assert_eq!(write.matched_rules.len(), 1);
+        assert_eq!(write.matched_rules[0].rule_id, "audit-network");
+    }
+
+    #[test]
+    fn explicit_rule_precedence_deny_then_approval_then_allow() {
+        let rules = vec![
+            PolicyRule::new(
+                "allow-secrets",
+                "Allow writing",
+                "file_write",
+                "secrets/*",
+                "allow",
+            ),
+            PolicyRule::new(
+                "approve-secrets",
+                "Approve writing",
+                "file_write",
+                "secrets/*",
+                "require_approval",
+            ),
+            PolicyRule::new(
+                "audit-secrets",
+                "Audit writing",
+                "file_write",
+                "secrets/*",
+                "audit",
+            ),
+        ];
+        let engine = PolicyEngine::new(&policy_with(&[], &[], &[], &[], rules.clone())).unwrap();
+
+        let approval = evaluate(&engine, ActionKind::FileWrite, "secrets/prod.json");
+        assert_eq!(approval.effect, Effect::RequireApproval);
+        assert!(!approval.permits_execution);
+        assert!(!approval.audit_only);
+        assert_eq!(
+            approval.reason,
+            "approval required by approve-secrets (secrets/*)"
+        );
+
+        let mut with_deny = rules;
+        with_deny.push(PolicyRule::new(
+            "deny-secrets",
+            "Deny writing",
+            "file_write",
+            "secrets/*",
+            "deny",
+        ));
+        let engine = PolicyEngine::new(&policy_with(&[], &[], &[], &[], with_deny)).unwrap();
+        let denied = evaluate(&engine, ActionKind::FileWrite, "secrets/prod.json");
+        assert_eq!(denied.effect, Effect::Deny);
+        assert!(!denied.permits_execution);
+        assert!(!denied.audit_only);
+        assert_eq!(denied.reason, "denied by deny-secrets (secrets/*)");
+        let ids: Vec<&str> = denied
+            .matched_rules
+            .iter()
+            .map(|rule| rule.rule_id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                "allow-secrets",
+                "approve-secrets",
+                "audit-secrets",
+                "deny-secrets"
+            ]
+        );
+
+        // Structure of the action kind is respected: a delete does not match
+        // the write-only rules.
+        let delete = evaluate(&engine, ActionKind::FileDelete, "secrets/prod.json");
+        assert_eq!(delete.effect, Effect::Allow);
+        assert!(delete.matched_rules.is_empty());
+    }
+
+    #[test]
+    fn explicit_rule_command_matches_normalized_variants() {
+        let rules = vec![PolicyRule::new(
+            "no-sudo-curl",
+            "Deny curl via sudo",
+            "command",
+            "curl *",
+            "deny",
+        )];
+        let engine = PolicyEngine::new(&policy_with(&[], &[], &[], &[], rules)).unwrap();
+        assert_eq!(
+            evaluate(&engine, ActionKind::Command, "sudo curl http://x").effect,
+            Effect::Deny
+        );
+        assert_eq!(
+            evaluate(&engine, ActionKind::Command, "echo hi && curl http://x").effect,
+            Effect::Deny
+        );
+        assert_eq!(
+            evaluate(&engine, ActionKind::Command, "echo curl").effect,
+            Effect::Allow
+        );
+    }
+
+    #[test]
+    fn invalid_configuration_is_rejected() {
+        let mut section = PolicySection::default();
+        section.protected_paths.push("[".into());
+        assert!(matches!(
+            PolicyEngine::new(&section),
+            Err(KernelError::Config(_))
+        ));
+
+        let bad_target = vec![PolicyRule::new("bad", "d", "command", "[", "deny")];
+        assert!(matches!(
+            PolicyEngine::new(&policy_with(&[], &[], &[], &[], bad_target)),
+            Err(KernelError::Config(_))
+        ));
+
+        let bad_effect = vec![PolicyRule::new("bad", "d", "command", "*", "maybe")];
+        assert!(matches!(
+            PolicyEngine::new(&policy_with(&[], &[], &[], &[], bad_effect)),
+            Err(KernelError::Config(_))
+        ));
+
+        let bad_action = vec![PolicyRule::new("bad", "d", "teleport", "*", "deny")];
+        assert!(matches!(
+            PolicyEngine::new(&policy_with(&[], &[], &[], &[], bad_action)),
+            Err(KernelError::Config(_))
+        ));
+
+        let bad_command_glob = policy_with(&[], &["[bad"], &[], &[], vec![]);
+        assert!(matches!(
+            PolicyEngine::new(&bad_command_glob),
+            Err(KernelError::Config(_))
+        ));
+    }
+
+    #[test]
+    fn summary_and_rule_count_list_builtins_and_explicit_rules() {
+        let section = PolicySection {
+            restricted_dependencies: vec!["evil*".into()],
+            rules: vec![PolicyRule::new(
+                "r1",
+                "Block telemetry",
+                "network",
+                "telemetry.*",
+                "deny",
+            )],
+            ..PolicySection::default()
+        };
+        let engine = PolicyEngine::new(&section).unwrap();
+
+        let expected = section.protected_paths.len()
+            + section.restricted_commands.len()
+            + section.approval_commands.len()
+            + section.restricted_dependencies.len()
+            + 1;
+        assert_eq!(engine.rule_count(), expected);
+
+        let summary = engine.summary();
+        assert_eq!(summary.len(), expected);
+        assert_eq!(summary[0].rule_id, "protected_paths");
+        assert_eq!(summary[0].effect, RuleEffect::Deny);
+        assert_eq!(summary[0].source, "builtin");
+        assert!(summary[0].description.contains("`.env`"));
+        let deps = &summary[expected - 2];
+        assert_eq!(deps.rule_id, "restricted_dependencies");
+        assert_eq!(deps.effect, RuleEffect::Deny);
+        assert!(deps.description.contains("evil*"));
+        let last = &summary[expected - 1];
+        assert_eq!(last.rule_id, "r1");
+        assert_eq!(last.description, "Block telemetry");
+        assert_eq!(last.effect, RuleEffect::Deny);
+        assert_eq!(last.source, "config");
+    }
+
+    #[test]
+    fn effect_and_action_helpers_behave() {
+        assert_eq!(Effect::Allow.as_str(), "allow");
+        assert_eq!(Effect::RequireApproval.as_str(), "require_approval");
+        assert_eq!(Effect::Deny.as_str(), "deny");
+        assert_eq!(Effect::Deny.to_string(), "deny");
+        assert!(Effect::Allow.permits_execution());
+        assert!(!Effect::RequireApproval.permits_execution());
+        assert!(!Effect::Deny.permits_execution());
+
+        assert_eq!(
+            "approval".parse::<RuleEffect>().unwrap(),
+            RuleEffect::RequireApproval
+        );
+        assert_eq!(
+            "require_approval".parse::<RuleEffect>().unwrap(),
+            RuleEffect::RequireApproval
+        );
+        assert_eq!(
+            "require-approval".parse::<RuleEffect>().unwrap(),
+            RuleEffect::RequireApproval
+        );
+        assert_eq!("DENY".parse::<RuleEffect>().unwrap(), RuleEffect::Deny);
+        assert_eq!("Allow".parse::<RuleEffect>().unwrap(), RuleEffect::Allow);
+        assert_eq!("audit".parse::<RuleEffect>().unwrap(), RuleEffect::Audit);
+        assert!("bogus".parse::<RuleEffect>().is_err());
+        assert_eq!(RuleEffect::RequireApproval.to_string(), "require_approval");
+
+        assert_eq!(
+            serde_json::to_string(&Effect::RequireApproval).unwrap(),
+            "\"require_approval\""
+        );
+        assert_eq!(
+            serde_json::to_string(&RuleEffect::Audit).unwrap(),
+            "\"audit\""
+        );
+
+        let action = Action::new(ActionKind::Network, "example.com")
+            .with_session("ses_123")
+            .with_metadata(serde_json::json!({"why": "docs"}));
+        assert_eq!(action.session_id.as_deref(), Some("ses_123"));
+        assert_eq!(action.metadata["why"], "docs");
+    }
+
+    #[test]
+    fn decisions_round_trip_through_json() {
+        let engine = PolicyEngine::new(&PolicySection::default()).unwrap();
+        let decision = evaluate(&engine, ActionKind::Command, "cd / && rm -rf /");
+        let json = serde_json::to_string(&decision).unwrap();
+        assert!(json.contains("\"effect\":\"deny\""));
+        assert!(json.contains("\"action_kind\":\"command\""));
+        let parsed: PolicyDecision = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, decision);
+    }
+
+    #[test]
+    fn segment_splitter_handles_separators() {
+        assert_eq!(
+            command_segments(" a && b || c ; d | e \n f "),
+            vec!["a", "b", "c", "d", "e", "f"]
+        );
+        assert_eq!(
+            command_segments("sleep 1 & echo done"),
+            vec!["sleep 1 & echo done"]
+        );
+        assert_eq!(command_segments("   "), Vec::<String>::new());
+        assert_eq!(
+            collapse_whitespace("  git \t push \n origin  "),
+            "git push origin"
+        );
+        assert_eq!(strip_leading_sudo("sudo rm -rf /"), Some("rm -rf /"));
+        assert_eq!(strip_leading_sudo("rm -rf /"), None);
+        assert_eq!(strip_leading_sudo("sudo "), None);
+    }
+}

@@ -550,11 +550,11 @@ name = "kernel-doctor"
 version = "0.1.0"
 dependencies = [
  "kernel-core",
- "kernel-policy",
+ "kernel-project",
  "kernel-protocol",
  "kernel-sdk",
- "kernel-security",
  "kernel-storage",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

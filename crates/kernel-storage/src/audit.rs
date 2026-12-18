@@ -99,10 +99,7 @@ impl Store {
             values.push(since.clone().into());
             sql.push_str(&format!(" AND ts >= ?{}", values.len()));
         }
-        sql.push_str(&format!(
-            " ORDER BY id DESC LIMIT {}",
-            filter.limit.max(1)
-        ));
+        sql.push_str(&format!(" ORDER BY id DESC LIMIT {}", filter.limit.max(1)));
         let mut stmt = self.conn.prepare(&sql).map_err(map_sqlite)?;
         let rows = stmt
             .query_map(rusqlite::params_from_iter(values), row_to_audit)
@@ -160,7 +157,10 @@ mod tests {
         assert_eq!(rows[0].action, "command");
         assert_eq!(rows[0].details["command"], "git push");
 
-        store.conn.execute("UPDATE audit SET ts = '2000-01-01T00:00:00Z'", []).unwrap();
+        store
+            .conn
+            .execute("UPDATE audit SET ts = '2000-01-01T00:00:00Z'", [])
+            .unwrap();
         assert_eq!(store.prune_audit_before("2001-01-01T00:00:00Z").unwrap(), 2);
         assert_eq!(store.count_audit().unwrap(), 0);
     }

@@ -1,4 +1,4 @@
-[package]
+﻿[package]
 name = "kernel-core"
 description = "Core types, configuration, project discovery and machine registry for KERNEL."
 version.workspace = true
@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 chrono.workspace = true

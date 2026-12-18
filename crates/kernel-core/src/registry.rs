@@ -87,7 +87,9 @@ impl Registry {
             id: id.to_string(),
             name: name.to_string(),
             path: path_string,
-            created_at: created_at.map(str::to_string).unwrap_or_else(|| now.clone()),
+            created_at: created_at
+                .map(str::to_string)
+                .unwrap_or_else(|| now.clone()),
             last_opened_at: now,
         });
         true

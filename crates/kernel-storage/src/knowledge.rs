@@ -102,7 +102,12 @@ fn validate_entry_fields(
             "confidence must be between 0 and 1, got {confidence}"
         )));
     }
-    if critical && !matches!(provenance, Provenance::VerifiedFact | Provenance::UserConfirmed) {
+    if critical
+        && !matches!(
+            provenance,
+            Provenance::VerifiedFact | Provenance::UserConfirmed
+        )
+    {
         return Err(KernelError::InvalidInput(format!(
             "only verified facts or user-confirmed knowledge may be critical (got provenance `{provenance}`)"
         )));
@@ -311,7 +316,11 @@ impl Store {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let stale_clause = if include_stale { "" } else { " AND k.stale = 0" };
+        let stale_clause = if include_stale {
+            ""
+        } else {
+            " AND k.stale = 0"
+        };
         for operator in ["AND", "OR"] {
             let Some(match_expr) = fts_query(query, operator) else {
                 return Ok(Vec::new());
@@ -383,13 +392,17 @@ impl Store {
                 .map_err(map_sqlite)?,
             critical: self
                 .conn
-                .query_row("SELECT COUNT(*) FROM knowledge WHERE critical = 1", [], |r| {
-                    r.get(0)
-                })
+                .query_row(
+                    "SELECT COUNT(*) FROM knowledge WHERE critical = 1",
+                    [],
+                    |r| r.get(0),
+                )
                 .map_err(map_sqlite)?,
             ..Default::default()
         };
-        for (key, count) in self.group_counts("SELECT kind, COUNT(*) FROM knowledge GROUP BY kind")? {
+        for (key, count) in
+            self.group_counts("SELECT kind, COUNT(*) FROM knowledge GROUP BY kind")?
+        {
             counts.by_kind.insert(key, count);
         }
         for (key, count) in
@@ -439,11 +452,18 @@ mod tests {
     fn insert_get_round_trip_and_hash() {
         let store = mem();
         let entry = store
-            .insert_knowledge(&sample(KnowledgeKind::Architecture, "Layout", "Workspace with crates"))
+            .insert_knowledge(&sample(
+                KnowledgeKind::Architecture,
+                "Layout",
+                "Workspace with crates",
+            ))
             .unwrap();
         assert!(entry.id.starts_with("kn_"));
         assert_eq!(entry.provenance, Provenance::VerifiedFact);
-        assert_eq!(entry.content_hash, content_hash("Layout", "Workspace with crates"));
+        assert_eq!(
+            entry.content_hash,
+            content_hash("Layout", "Workspace with crates")
+        );
         assert!(!entry.stale);
         let loaded = store.get_knowledge(&entry.id).unwrap().unwrap();
         assert_eq!(loaded, entry);
@@ -472,8 +492,9 @@ mod tests {
         inferred.critical = true;
         assert!(store.insert_knowledge(&inferred).is_err());
 
-        let confirmed = NewKnowledge::user_confirmed(KnowledgeKind::Constraint, "Rule", "Always A", None)
-            .critical(true);
+        let confirmed =
+            NewKnowledge::user_confirmed(KnowledgeKind::Constraint, "Rule", "Always A", None)
+                .critical(true);
         assert!(store.insert_knowledge(&confirmed).unwrap().critical);
     }
 
@@ -518,7 +539,9 @@ mod tests {
                 &sample(KnowledgeKind::Fact, "Manifest", "Uses serde").with_source_path("test"),
             )
             .unwrap();
-        store.mark_stale_by_source_path("test", "2026-01-01T00:00:00Z").unwrap();
+        store
+            .mark_stale_by_source_path("test", "2026-01-01T00:00:00Z")
+            .unwrap();
         let hits = store.search_knowledge("serde", 10, false).unwrap();
         assert!(hits.is_empty());
         let hits = store.search_knowledge("serde", 10, true).unwrap();
@@ -532,12 +555,15 @@ mod tests {
         let derived = sample(KnowledgeKind::Fact, "Derived", "derived content")
             .with_source_path("src/lib.rs");
         store.insert_knowledge(&derived).unwrap();
-        let user = NewKnowledge::user_confirmed(KnowledgeKind::Convention, "User rule", "keep me", None)
-            .with_source_path("src/lib.rs");
+        let user =
+            NewKnowledge::user_confirmed(KnowledgeKind::Convention, "User rule", "keep me", None)
+                .with_source_path("src/lib.rs");
         store.insert_knowledge(&user).unwrap();
         let removed = store.delete_derived_for_path("src/lib.rs").unwrap();
         assert_eq!(removed, 1);
-        let remaining = store.list_knowledge(&KnowledgeFilter::for_kind(KnowledgeKind::Convention)).unwrap();
+        let remaining = store
+            .list_knowledge(&KnowledgeFilter::for_kind(KnowledgeKind::Convention))
+            .unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].title, "User rule");
     }
@@ -572,11 +598,11 @@ mod tests {
         store
             .insert_knowledge(&sample(KnowledgeKind::Fact, "Alpha", "beta gamma"))
             .unwrap();
-        store
-            .conn
-            .execute("DELETE FROM knowledge_fts", [])
-            .unwrap();
-        assert!(store.search_knowledge("gamma", 5, false).unwrap().is_empty());
+        store.conn.execute("DELETE FROM knowledge_fts", []).unwrap();
+        assert!(store
+            .search_knowledge("gamma", 5, false)
+            .unwrap()
+            .is_empty());
         store.rebuild_knowledge_fts().unwrap();
         assert_eq!(store.search_knowledge("gamma", 5, false).unwrap().len(), 1);
     }

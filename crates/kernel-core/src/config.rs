@@ -88,9 +88,7 @@ impl GlobalConfig {
     pub fn validate(&self) -> Result<()> {
         for pattern in &self.redaction.extra_patterns {
             regex::Regex::new(pattern).map_err(|err| {
-                KernelError::Config(format!(
-                    "invalid redaction pattern `{pattern}`: {err}"
-                ))
+                KernelError::Config(format!("invalid redaction pattern `{pattern}`: {err}"))
             })?;
         }
         Ok(())
@@ -459,12 +457,14 @@ mod tests {
     #[test]
     fn duplicate_rule_ids_are_rejected() {
         let mut config = ProjectConfig::default();
-        config.policy.rules.push(PolicyRule::new(
-            "r1", "d", "command", "sudo *", "deny",
-        ));
-        config.policy.rules.push(PolicyRule::new(
-            "r1", "d", "command", "ssh *", "deny",
-        ));
+        config
+            .policy
+            .rules
+            .push(PolicyRule::new("r1", "d", "command", "sudo *", "deny"));
+        config
+            .policy
+            .rules
+            .push(PolicyRule::new("r1", "d", "command", "ssh *", "deny"));
         assert!(config.validate().is_err());
     }
 

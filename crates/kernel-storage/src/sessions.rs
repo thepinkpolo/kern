@@ -1,7 +1,7 @@
 use rusqlite::{params, OptionalExtension, Row};
 
 use kernel_core::ids::{new_id, now_rfc3339};
-use kernel_core::models::{NewSession, Session, SessionStatus};
+use kernel_core::models::{NewSession, Session};
 use kernel_core::{KernelError, Result};
 
 use crate::{map_sqlite, parse_enum, parse_json, Store};
@@ -37,7 +37,11 @@ impl Store {
             ));
         }
         let now = now_rfc3339();
-        if let Some(external_id) = input.external_id.as_deref().filter(|v| !v.trim().is_empty()) {
+        if let Some(external_id) = input
+            .external_id
+            .as_deref()
+            .filter(|v| !v.trim().is_empty())
+        {
             if let Some(existing) = self.find_session_by_external(harness, external_id)? {
                 self.conn
                     .execute(
@@ -158,9 +162,7 @@ impl Store {
                  ORDER BY last_seen_at DESC LIMIT ?1"
             )
         } else {
-            format!(
-                "SELECT {SESSION_COLUMNS} FROM sessions ORDER BY last_seen_at DESC LIMIT ?1"
-            )
+            format!("SELECT {SESSION_COLUMNS} FROM sessions ORDER BY last_seen_at DESC LIMIT ?1")
         };
         let mut stmt = self.conn.prepare(&sql).map_err(map_sqlite)?;
         let rows = stmt
@@ -210,6 +212,7 @@ impl Store {
 mod tests {
     use super::*;
     use crate::test_support::mem;
+    use kernel_core::models::SessionStatus;
 
     #[test]
     fn register_resume_and_end() {

@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::error::{KernelError, Result};
-use crate::{DB_RELATIVE_PATH, KERNEL_DIR};
+use crate::KERNEL_DIR;
 
 /// Machine-level paths under `~/.kernel` (override with `KERNEL_HOME`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,7 +74,7 @@ impl ProjectPaths {
         Self {
             config: kernel_dir.join("config.toml"),
             state_dir: kernel_dir.join("state"),
-            db: kernel_dir.join(DB_RELATIVE_PATH),
+            db: kernel_dir.join("state").join("kernel.db"),
             exports_dir: kernel_dir.join("exports"),
             checkpoints_dir: kernel_dir.join("checkpoints"),
             plugins_dir: kernel_dir.join("plugins"),
@@ -104,8 +104,7 @@ impl ProjectPaths {
 
     /// Walk upwards and return an error when no initialized project is found.
     pub fn discover_or_err(start: &Path) -> Result<Self> {
-        Self::discover(start)?
-            .ok_or_else(|| KernelError::NotInitialized(absolutize(start)))
+        Self::discover(start)?.ok_or_else(|| KernelError::NotInitialized(absolutize(start)))
     }
 
     /// Convert an absolute (or project-relative) path into a normalized
@@ -139,7 +138,8 @@ pub fn paths_equal(a: &Path, b: &Path) -> bool {
     let a = absolutize(a);
     let b = absolutize(b);
     if cfg!(windows) {
-        a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+        a.to_string_lossy()
+            .eq_ignore_ascii_case(&b.to_string_lossy())
     } else {
         a == b
     }
