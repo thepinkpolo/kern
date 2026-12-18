@@ -736,6 +736,22 @@ fn integrate_merges_config_safely_and_is_idempotent() {
 }
 
 #[test]
+fn integrate_refuses_partial_changes_when_existing_json_is_invalid() {
+    let env = TestEnv::new();
+    env.init();
+    fs::create_dir_all(env.project.join(".claude")).unwrap();
+    fs::write(env.project.join(".claude/settings.json"), "{ not json").unwrap();
+    let output = env.run(&["--json", "integrate", "claude-code", "--yes"]);
+    assert!(!output.status.success());
+    // .mcp.json must not have been created before the invalid file was detected.
+    assert!(!env.project.join(".mcp.json").exists());
+    assert_eq!(
+        fs::read_to_string(env.project.join(".claude/settings.json")).unwrap(),
+        "{ not json"
+    );
+}
+
+#[test]
 fn checkpoint_restore_requires_preview_and_confirmation() {
     let env = TestEnv::new();
     env.init();

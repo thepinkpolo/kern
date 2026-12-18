@@ -2068,9 +2068,14 @@ fn cmd_integrate(json: bool, dir: Option<&Path>, args: IntegrateArgs) -> Result<
     let mut actions: Vec<String> = Vec::new();
     let mut backups: Vec<String> = Vec::new();
 
-    // --- .mcp.json ---
+    // Validate both existing files before writing anything so a malformed
+    // second file cannot leave a partially merged configuration behind.
     let mcp_path = project.root.join(".mcp.json");
+    let hooks_path = project.root.join(".claude/settings.json");
     let mut mcp_json = read_json_object_or_empty(&mcp_path)?;
+    let mut hooks_json = read_json_object_or_empty(&hooks_path)?;
+
+    // --- .mcp.json ---
     let mcp_servers = ensure_object(&mut mcp_json, "mcpServers");
     if mcp_servers.contains_key("kernel") {
         actions.push(".mcp.json: kept existing mcpServers.kernel entry".into());
@@ -2083,8 +2088,6 @@ fn cmd_integrate(json: bool, dir: Option<&Path>, args: IntegrateArgs) -> Result<
     }
 
     // --- .claude/settings.json ---
-    let hooks_path = project.root.join(".claude/settings.json");
-    let mut hooks_json = read_json_object_or_empty(&hooks_path)?;
     let hooks_obj = ensure_object(&mut hooks_json, "hooks");
     let mut changed = false;
     if let Some(fragment_hooks) = hooks_fragment.get("hooks").and_then(Value::as_object) {
