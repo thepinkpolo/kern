@@ -35,6 +35,7 @@ export default defineConfig({
           { text: 'Dependency Evaluation', link: '/dependency-evaluation' },
           { text: 'Benchmarks & Token Accounting', link: '/benchmarks' },
           { text: 'Acceptance Criteria', link: '/acceptance' },
+          { text: 'Testing Policy', link: '/testing-policy' },
           { text: 'Backlog', link: '/backlog' },
           { text: 'Roadmap', link: '/roadmap' },
           { text: 'Repository Plan', link: '/repository-plan' }

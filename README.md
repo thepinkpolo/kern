@@ -184,6 +184,13 @@ details: [docs/architecture.md](docs/architecture.md).
   than Claude Code, automatic harness token-usage ingestion, session recovery
   packs, quality gates, plugin code runtime, HTTP MCP transport, Git history /
   tree-sitter indexing, knowledge/transcript import and more benchmarks.
+- **Testing policy:** automated verification uses mocks, fixtures, local
+  simulations and deterministic checks only — no real model/API requests, no
+  credit/subscription consumption, no automatic model sessions. Live
+  model-session checks are pending and performed only by the maintainer; see
+  [docs/testing-policy.md](docs/testing-policy.md). Next priorities in the
+  backlog: independent module toggles + coexistence with existing systems, and
+  harness integration reliability hardening.
 
 Documentation: **[Getting started](docs/guide/getting-started.md)** ·
 **[CLI reference](docs/guide/cli.md)** · **[MCP](docs/guide/mcp.md)** ·

@@ -25,6 +25,16 @@ agents. Please read the architecture and acceptance rules before opening a PR.
    (`feat(scope): ...`, `fix(scope): ...`, `docs: ...`, `test: ...`). Do not
    manufacture commits.
 
+## Testing constraint (no real model calls)
+
+Automated tests, CI and agent-run verification must **not** send requests to
+real AI models/APIs, consume subscriptions/credits/tokens, or start automatic
+model sessions. Use mocks, documented fixtures, local simulators and
+deterministic local checks. Live model-session verification is marked pending
+and performed only by the maintainer during normal use; see
+[docs/testing-policy.md](docs/testing-policy.md). Do not touch user projects,
+the Beyin system or global harness configs during verification.
+
 ## Development setup
 
 Requirements: Rust (MSRV 1.89, tested on stable), a C compiler for bundled

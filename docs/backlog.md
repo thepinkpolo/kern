@@ -5,6 +5,85 @@
 > coordination depth, **P3** Phase 4–5 ecosystem and efficiency. Items are
 > small enough to map to atomic commits. `[x]` means implemented and tested in
 > this repository; `[ ]` means not yet implemented.
+>
+> **Testing constraint (2026-12-18, applies to all future work):** no real AI
+> model/API requests, no subscription/credit/token consumption, no automatic
+> model sessions. Automated and agent-run verification must use mocks,
+> fixtures, simulations and local deterministic checks. Live model-session
+> checks are explicitly *pending* and performed only by the maintainer during
+> normal use. See [testing-policy.md](testing-policy.md).
+
+## Next priorities (requested 2026-12-18)
+
+### 1. Independent module enable/disable and coexistence with existing systems — P0
+
+- [ ] P0 **Module capability registry & configuration:** define module ids
+  (`knowledge`, `context`, `hooks`, `policy`, `coordination`, `checkpoint`,
+  `audit`, `usage`, `mcp`, `adapters`) and a versioned config section (e.g.
+  `[modules] enabled/disabled`) with defaults that preserve current behavior.
+- [ ] P0 **Clean disable semantics:** when a module is disabled, its CLI
+  commands return a clear "module disabled" error, its MCP tools/resources are
+  omitted from `tools/list`/`resources/list`, its hooks do not run, and init
+  does not create state it does not need; `kern status` / `kern doctor` report
+  active vs disabled modules and why.
+- [ ] P0 **Per-surface / per-harness gating:** allow enabling modules only for
+  selected surfaces or harnesses (for example policy checks on Claude Code
+  hooks but no coordination tools over MCP; read-only knowledge-only mode;
+  minimal `kern context` profile).
+- [ ] P0 **Profiles/presets:** `minimal`, `knowledge-only`, `claude-code-full`,
+  `coexist-safe` style presets with explicit config validation and
+  documentation; no hidden implicit enablement.
+- [ ] P0 **Coexistence detection:** read-only detection of existing memory
+  systems, instruction files, MCP servers, hooks and lock/coordination
+  conventions (Claude Code/Codex/OpenCode/T3 configs, project files, other
+  `.kern`/memory stores) and report conflicts or overlaps in `kern doctor`.
+- [ ] P0 **Non-colliding namespacing:** configurable MCP server key, tool/resource
+  prefixes and session/lock namespaces so Kern does not collide with existing
+  memory or hook MCP servers; duplicate tool/server names detected before
+  integration writes.
+- [ ] P0 **Coexistence-safe integration:** `kern integrate` preserves and
+  detects existing hooks/MCP entries, never overrides another memory system's
+  data, supports opt-in import/export bridge without writing to third-party
+  stores, and offers a documented read-only coexistence mode.
+- [ ] P1 **Tests:** unit + CLI integration tests with simulated existing
+  memory/hook/MCP configs proving disabled modules are inert, configs are
+  byte-preserved when appropriate, and conflicting configs are reported rather
+  than overwritten. No real harness/model calls.
+
+### 2. Harness integration reliability — P0/P1
+
+- [ ] P0 **Harness contract fixture corpus:** collect documented payload
+  fixtures for Claude Code/Codex/Gemini/OpenCode/Cursor/Windsurf/Copilot/
+  Cline/Kilo/Antigravity/T3 shapes with version metadata and provenance; no
+  real model sessions required.
+- [ ] P0 **Local harness simulators (mock drivers):** deterministic scripts
+  that emulate hook stdin/stdout, exit codes, MCP handshake/tool calls, config
+  loading and failure modes for each adapter; used by CI instead of live
+  models.
+- [ ] P0 **Hook schema drift detection:** unknown events/fields degrade safely
+  and are recorded/doctor-reported; fixture compatibility matrix per harness
+  version; snapshot tests for response shapes.
+- [ ] P0 **Failure-semantics test matrix:** verify blocking/ask/pass-through and
+  fail-open vs fail-closed behavior per harness docs (timeouts, invalid JSON,
+  non-zero exits, trust gates, Windows shell differences).
+- [ ] P0 **Config merge reliability:** atomic merge/rollback, strict type/shape
+  validation, backups, idempotent re-run, repair command and doctor diagnostics
+  for partially merged or conflicting hook/MCP configs.
+- [ ] P1 **Integration verification states:** separate
+  `doc_verified` / `fixture_tested` / `simulated` / `live_verified` (with
+  maintainer sign-off and date) in capability manifests; registry
+  `runtime_tested` only set from explicit live evidence provided by the
+  maintainer.
+- [ ] P1 **Preflight & self-check:** `kern doctor` validates installed harness
+  binary availability, config paths, merge health, MCP config shape, hook
+  command resolution and advice for degraded modes.
+- [ ] P1 **Adapter SDK/test kit:** reusable contract-test harness and fixture
+  format so new harness adapters must pass the same reliability suite.
+- [ ] P1 **Pending live verification (maintainer-performed only):** Claude Code
+  live hook session (deny/ask/allow + context), Codex live MCP tool call,
+  OpenCode live MCP call, T3 MCP host injection. Marked pending until the
+  maintainer records results during normal use; never automated with model
+  calls.
 
 ## Phase 0 — Research and architecture
 
