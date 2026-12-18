@@ -174,8 +174,8 @@ details: [docs/architecture.md](docs/architecture.md).
 - **256 automated tests** across 14 crates, including 18 end-to-end CLI
   integration tests; `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo fmt --all -- --check` clean.
-- GitHub Actions CI runs the same gates, a release build, install-script smoke
-  tests and the VitePress docs build on Ubuntu, Windows and macOS.
+- GitHub Actions CI runs fmt (Ubuntu), clippy/tests/release build/install-smoke
+  tests on Ubuntu, Windows and macOS, and the VitePress docs build (Ubuntu).
 - A reproducible benchmark harness lives at
   [benchmarks/benchmark.py](benchmarks/benchmark.py); measured results and
   methodology are in [docs/benchmarks.md](docs/benchmarks.md).

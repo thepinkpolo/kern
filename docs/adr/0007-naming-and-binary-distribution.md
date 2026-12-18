@@ -6,12 +6,11 @@
 
 ## Context
 
-The founding brief used the working name KERNEL and did not define a
-distribution channel. The public repository is `kern`. Before a 1.0 release,
-inconsistent naming (`KERNEL`, `kernel`, `.kernel`, `KERNEL_HOME`,
-`kernel_*` MCP tools) and requiring Rust/Cargo to install would create avoidable
-friction and external API churn later. Users expect a downloadable, verified
-binary for a local-first CLI tool.
+The founding brief used a different working name (see `BRIEF.md`) and did not
+define a distribution channel. The public repository is `kern`. Before a 1.0
+release, inconsistent naming and requiring Rust/Cargo to install would create
+avoidable friction and external API churn later. Users expect a downloadable,
+verified binary for a local-first CLI tool.
 
 ## Decision
 
