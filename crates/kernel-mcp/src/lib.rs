@@ -188,44 +188,53 @@ impl McpContext {
             return Some(self.handle_initialize(id, &params));
         }
 
-        // Determine era from `_meta`. Requests without `_meta` are legacy-style
-        // requests and are answered with legacy-shaped results. Requests that
-        // carry `_meta` are validated as modern stateless requests.
+        // Determine era from `_meta`. Legacy (2025-11-25) requests may carry a
+        // `_meta` object with only `progressToken`; that must not be mistaken
+        // for a modern stateless request. A request is modern when it carries
+        // the modern protocol-version key, and `server/discover` is always
+        // validated as a modern request.
         let meta = params.get("_meta").and_then(Value::as_object);
-        let modern = match meta {
-            Some(meta) => {
-                let Some(version) = meta.get(META_PROTOCOL_VERSION).and_then(Value::as_str) else {
-                    return Some(jsonrpc_error(
-                        id,
-                        -32602,
-                        "Invalid params: missing _meta io.modelcontextprotocol/protocolVersion"
-                            .into(),
-                        None,
-                    ));
-                };
-                if !meta.contains_key(META_CLIENT_CAPABILITIES) {
-                    return Some(jsonrpc_error(
-                        id,
-                        -32602,
-                        "Invalid params: missing _meta io.modelcontextprotocol/clientCapabilities"
-                            .into(),
-                        None,
-                    ));
-                }
-                if !SUPPORTED_VERSIONS.contains(&version) {
-                    return Some(jsonrpc_error(
-                        id,
-                        -32022,
-                        format!("Unsupported protocol version `{version}`"),
-                        Some(json!({
-                            "supported": SUPPORTED_VERSIONS,
-                            "requested": version
-                        })),
-                    ));
-                }
-                Some(version.to_string())
+        let modern_meta = meta.filter(|meta| meta.contains_key(META_PROTOCOL_VERSION));
+        let modern = if modern_meta.is_some() || method == "server/discover" {
+            let Some(meta) = meta else {
+                return Some(jsonrpc_error(
+                    id,
+                    -32602,
+                    "Invalid params: missing _meta io.modelcontextprotocol/protocolVersion".into(),
+                    None,
+                ));
+            };
+            let Some(version) = meta.get(META_PROTOCOL_VERSION).and_then(Value::as_str) else {
+                return Some(jsonrpc_error(
+                    id,
+                    -32602,
+                    "Invalid params: missing _meta io.modelcontextprotocol/protocolVersion".into(),
+                    None,
+                ));
+            };
+            if !meta.contains_key(META_CLIENT_CAPABILITIES) {
+                return Some(jsonrpc_error(
+                    id,
+                    -32602,
+                    "Invalid params: missing _meta io.modelcontextprotocol/clientCapabilities"
+                        .into(),
+                    None,
+                ));
             }
-            None => None,
+            if !SUPPORTED_VERSIONS.contains(&version) {
+                return Some(jsonrpc_error(
+                    id,
+                    -32022,
+                    format!("Unsupported protocol version `{version}`"),
+                    Some(json!({
+                        "supported": SUPPORTED_VERSIONS,
+                        "requested": version
+                    })),
+                ));
+            }
+            Some(version.to_string())
+        } else {
+            None
         };
 
         let outcome = match method {
@@ -1264,6 +1273,25 @@ mod tests {
             }),
         );
         assert_eq!(missing_caps["error"]["code"], -32602);
+
+        // Legacy requests commonly carry `_meta.progressToken`; they must not
+        // be rejected as malformed modern requests.
+        let legacy_with_progress = request(
+            &mut ctx,
+            json!({
+                "jsonrpc": "2.0", "id": 5, "method": "tools/list",
+                "params": { "_meta": { "progressToken": "p-1" } }
+            }),
+        );
+        assert!(legacy_with_progress["result"]["tools"].is_array());
+        assert!(legacy_with_progress["result"].get("resultType").is_none());
+
+        // server/discover without modern _meta is invalid params.
+        let discover_missing_meta = request(
+            &mut ctx,
+            json!({ "jsonrpc": "2.0", "id": 6, "method": "server/discover", "params": {} }),
+        );
+        assert_eq!(discover_missing_meta["error"]["code"], -32602);
     }
 
     #[test]
