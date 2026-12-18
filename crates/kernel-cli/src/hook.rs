@@ -1,0 +1,383 @@
+//! Hook runner: normalizes harness hook input, evaluates policy, records
+//! observable events and emits harness-specific JSON responses.
+
+use std::io::{Read, Write};
+use std::path::Path;
+
+use serde_json::{json, Value};
+
+use kernel_adapter_claude_code::{
+    additional_context_output, normalize_event, post_tool_failure_output, pre_tool_use_output,
+    PreToolDecision,
+};
+use kernel_context::{build_context, ContextRequest};
+use kernel_core::config::load_project_config;
+use kernel_core::models::{AuditOutcome, NewSession, SessionStatus};
+use kernel_core::paths::{KernelPaths, ProjectPaths};
+use kernel_core::Result;
+use kernel_policy::{Action, Effect, PolicyEngine};
+use kernel_protocol::event::{tool_action, EventKind};
+use kernel_security::Redactor;
+use kernel_storage::Store;
+
+use crate::util;
+
+/// Run `kernel hook <adapter>`.
+///
+/// The hook runner is intentionally fail-open for runtime problems: an agent
+/// harness must never break because KERNEL could not read its database or
+/// project. Errors are written to stderr and the process exits 0 with no
+/// stdout response. Direct usage errors (unknown adapter) still return an
+/// error so developers notice them.
+pub fn run_hook(adapter: &str, dir: Option<&Path>) -> Result<i32> {
+    if adapter != "claude-code" {
+        return Err(kernel_core::KernelError::Unsupported(format!(
+            "hook adapter `{adapter}` is not implemented yet; available adapters: claude-code"
+        )));
+    }
+    let mut raw = String::new();
+    if let Err(err) = std::io::stdin().read_to_string(&mut raw) {
+        eprintln!("kernel hook: failed to read stdin: {err}");
+        return Ok(0);
+    }
+    let input: Value = match serde_json::from_str(&raw) {
+        Ok(value) => value,
+        Err(err) => {
+            eprintln!("kernel hook: invalid JSON on stdin: {err}");
+            return Ok(0);
+        }
+    };
+    let start = match util::start_dir(dir) {
+        Ok(dir) => dir,
+        Err(err) => {
+            eprintln!("kernel hook: {err}");
+            return Ok(0);
+        }
+    };
+    let project = match ProjectPaths::discover(&start) {
+        Ok(Some(project)) => project,
+        Ok(None) => {
+            eprintln!(
+                "kernel hook: no initialized KERNEL project found from {}; passing through",
+                start.display()
+            );
+            return Ok(0);
+        }
+        Err(err) => {
+            eprintln!("kernel hook: {err}");
+            return Ok(0);
+        }
+    };
+    let config = match load_project_config(&project) {
+        Ok(config) => config,
+        Err(err) => {
+            eprintln!("kernel hook: {err}; passing through");
+            return Ok(0);
+        }
+    };
+    let kernels = match KernelPaths::resolve() {
+        Ok(kernels) => kernels,
+        Err(err) => {
+            eprintln!("kernel hook: {err}");
+            return Ok(0);
+        }
+    };
+    let global = util::load_global_lenient(&kernels);
+    let redactor = util::make_redactor(&global).unwrap_or_else(|_| Redactor::new());
+    if !global.redaction.enabled {
+        // Defence in depth note: hook details are still redacted with built-ins
+        // when the developer explicitly disabled machine-level redaction.
+    }
+    let envelope = match normalize_event(&input) {
+        Ok(envelope) => envelope,
+        Err(err) => {
+            eprintln!("kernel hook: {err}");
+            return Ok(0);
+        }
+    };
+    let store = match Store::open(&project.db) {
+        Ok(store) => store,
+        Err(err) => {
+            eprintln!("kernel hook: cannot open project database: {err}");
+            return Ok(0);
+        }
+    };
+    let session = match ensure_session(&store, &envelope, &project) {
+        Ok(session) => session,
+        Err(err) => {
+            eprintln!("kernel hook: cannot register session: {err}");
+            return Ok(0);
+        }
+    };
+
+    let response = match handle_event(
+        &store,
+        &project,
+        &config,
+        &redactor,
+        &session.id,
+        &envelope.event,
+    ) {
+        Ok(response) => response,
+        Err(err) => {
+            eprintln!("kernel hook: event handling failed: {err}");
+            None
+        }
+    };
+    if let Some(response) = response {
+        let mut stdout = std::io::stdout().lock();
+        if let Err(err) = writeln!(
+            stdout,
+            "{}",
+            serde_json::to_string(&response).unwrap_or_default()
+        ) {
+            eprintln!("kernel hook: failed to write response: {err}");
+        }
+        let _ = stdout.flush();
+    }
+    Ok(0)
+}
+
+/// Resume an existing harness session by external id or register a new one.
+/// Avoids auditing every single event: only actual creation/end is audited.
+fn ensure_session(
+    store: &Store,
+    envelope: &kernel_protocol::event::EventEnvelope,
+    project: &ProjectPaths,
+) -> Result<kernel_core::models::Session> {
+    let harness = envelope.harness.as_str();
+    if let Some(external_id) = envelope
+        .session_id
+        .as_deref()
+        .filter(|v| !v.trim().is_empty())
+    {
+        if let Some(existing) = store.find_session_by_external(harness, external_id.trim())? {
+            if existing.status == SessionStatus::Active {
+                store.touch_session(&existing.id)?;
+                return Ok(store.get_session(&existing.id)?.unwrap_or(existing));
+            }
+            // Ended session with the same external id is resumed (new
+            // lifecycle) through register_session below.
+        }
+    }
+    let mut input = NewSession::new(harness);
+    input.external_id = envelope.session_id.clone();
+    input.working_dir = Some(project.root.to_string_lossy().to_string());
+    let session = store.register_session(&input)?;
+    util::audit(
+        store,
+        Some(&session.id),
+        "session.register",
+        Some(&session.id),
+        AuditOutcome::Info,
+        json!({
+            "harness": session.harness,
+            "external_id": session.external_id,
+            "source": "hook"
+        }),
+        None,
+    )?;
+    Ok(session)
+}
+
+fn handle_event(
+    store: &Store,
+    project: &ProjectPaths,
+    config: &kernel_core::config::ProjectConfig,
+    redactor: &Redactor,
+    session_id: &str,
+    event: &EventKind,
+) -> Result<Option<Value>> {
+    let _ = project;
+    match event {
+        EventKind::SessionStart { .. } => {
+            let request = ContextRequest {
+                query: String::new(),
+                max_tokens: None,
+                session_id: Some(session_id.to_string()),
+                record_usage: true,
+            };
+            let pack = build_context(store, config, &request)?;
+            util::audit(
+                store,
+                Some(session_id),
+                "hook.session_start",
+                Some(session_id),
+                AuditOutcome::Info,
+                json!({ "context_bytes": pack.text.len(), "critical": pack.critical_count }),
+                None,
+            )?;
+            Ok(Some(additional_context_output("SessionStart", &pack.text)))
+        }
+        EventKind::UserPromptSubmit { prompt } => {
+            let query: String = prompt.chars().take(500).collect();
+            let request = ContextRequest {
+                query,
+                max_tokens: None,
+                session_id: Some(session_id.to_string()),
+                record_usage: true,
+            };
+            let pack = build_context(store, config, &request)?;
+            Ok(Some(additional_context_output(
+                "UserPromptSubmit",
+                &pack.text,
+            )))
+        }
+        EventKind::PreToolUse {
+            tool,
+            input,
+            tool_use_id,
+        } => {
+            let Some(mapped) = tool_action(tool, input) else {
+                // Read-only or unknown tool: no policy action, no stdout.
+                return Ok(None);
+            };
+            let engine = PolicyEngine::new(&config.policy)?;
+            let action = Action::new(mapped.kind, mapped.target.clone())
+                .with_session(session_id.to_string());
+            let decision = engine.evaluate(&action);
+            let outcome = match decision.effect {
+                Effect::Allow => AuditOutcome::Allow,
+                Effect::RequireApproval => AuditOutcome::RequireApproval,
+                Effect::Deny => AuditOutcome::Deny,
+            };
+            let raw_input: String = redactor.redact(&input.to_string()).text;
+            let redacted_input = util::truncate(&raw_input, 2000);
+            util::audit(
+                store,
+                Some(session_id),
+                "hook.pre_tool_use",
+                Some(&format!("{}:{}", mapped.kind.as_str(), mapped.target)),
+                outcome,
+                json!({
+                    "tool": tool,
+                    "tool_use_id": tool_use_id,
+                    "action": mapped.kind.as_str(),
+                    "target": mapped.target,
+                    "input_preview": redacted_input,
+                    "decision": decision,
+                }),
+                decision
+                    .matched_rules
+                    .first()
+                    .map(|rule| rule.rule_id.as_str()),
+            )?;
+            let decision = match decision.effect {
+                Effect::Allow => PreToolDecision::Allow,
+                Effect::RequireApproval => PreToolDecision::Ask {
+                    reason: format!("KERNEL policy requires approval: {}", decision.reason),
+                },
+                Effect::Deny => PreToolDecision::Deny {
+                    reason: format!("KERNEL policy denied this action: {}", decision.reason),
+                },
+            };
+            Ok(pre_tool_use_output(&decision))
+        }
+        EventKind::PostToolUse {
+            tool,
+            input,
+            output,
+            failed,
+            ..
+        } => {
+            if !*failed {
+                return Ok(None);
+            }
+            let command = tool_action(tool, input)
+                .filter(|action| action.kind == kernel_core::action::ActionKind::Command)
+                .map(|action| action.target)
+                .filter(|target| !target.trim().is_empty())
+                .unwrap_or_else(|| tool.clone());
+            let output_text = match output {
+                Some(Value::String(text)) => text.clone(),
+                Some(other) => other.to_string(),
+                None => String::new(),
+            };
+            if output_text.trim().is_empty() {
+                return Ok(None);
+            }
+            let redacted = redactor.redact(&output_text).text;
+            let outcome =
+                kernel_coordination::report_failure(store, &command, &redacted, Some(session_id))?;
+            util::audit(
+                store,
+                Some(session_id),
+                "hook.failure",
+                Some(&outcome.record.signature),
+                AuditOutcome::Info,
+                json!({
+                    "command": command,
+                    "signature": outcome.record.signature,
+                    "count": outcome.record.count,
+                    "repeated": outcome.repeated,
+                    "tool": tool,
+                }),
+                None,
+            )?;
+            if outcome.repeated {
+                Ok(Some(post_tool_failure_output(&format!(
+                    "KERNEL: this failure has occurred {} times before (signature {}). Consider changing approach instead of repeating it.",
+                    outcome.record.count, outcome.record.signature
+                ))))
+            } else {
+                Ok(None)
+            }
+        }
+        EventKind::PreCompact { trigger } => {
+            util::audit(
+                store,
+                Some(session_id),
+                "hook.pre_compact",
+                None,
+                AuditOutcome::Info,
+                json!({ "trigger": trigger }),
+                None,
+            )?;
+            Ok(None)
+        }
+        EventKind::Stop { reason } => {
+            util::audit(
+                store,
+                Some(session_id),
+                "hook.stop",
+                None,
+                AuditOutcome::Info,
+                json!({ "reason": reason }),
+                None,
+            )?;
+            Ok(None)
+        }
+        EventKind::SessionEnd { reason } => {
+            store.end_session(session_id)?;
+            util::audit(
+                store,
+                Some(session_id),
+                "session.end",
+                Some(session_id),
+                AuditOutcome::Info,
+                json!({ "reason": reason, "source": "hook" }),
+                None,
+            )?;
+            Ok(None)
+        }
+        EventKind::Error {
+            message,
+            recoverable,
+        } => {
+            let message = util::truncate(&redactor.redact(message).text, 500);
+            util::audit(
+                store,
+                Some(session_id),
+                "hook.error",
+                None,
+                AuditOutcome::Error,
+                json!({ "message": message, "recoverable": recoverable }),
+                None,
+            )?;
+            Ok(None)
+        }
+        EventKind::Notification { .. }
+        | EventKind::TaskUpdate { .. }
+        | EventKind::FileChanged { .. } => Ok(None),
+    }
+}
