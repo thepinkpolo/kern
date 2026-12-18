@@ -280,9 +280,10 @@ cargo test --workspace --all-targets
 ```
 
 Current local verification (Windows 11, rustc 1.100.0): **238 tests passed, 0
-failed**; clippy and fmt clean. CI runs the same gates plus a release build on
-Ubuntu, Windows and macOS and builds the VitePress documentation site
-(`.github/workflows/ci.yml`).
+failed**; clippy and fmt clean. GitHub Actions CI runs the same gates plus a
+release build, install-script smoke tests and the VitePress docs build on
+Ubuntu, Windows and macOS ([CI run 50266420535](https://github.com/thepinkpolo/kern/actions/runs/50266420535)
+passed all jobs).
 
 Documentation site (VitePress 1.6.4):
 
