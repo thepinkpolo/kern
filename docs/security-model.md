@@ -138,5 +138,6 @@ Phase 1 executes no plugin code. Plugin manifests are validated by
 
 ## 10. Reporting vulnerabilities
 
-See [SECURITY.md](../SECURITY.md) at the repository root. Do not open a public
-issue for an exploitable vulnerability before coordinating disclosure.
+See [SECURITY.md](https://github.com/thepinkpolo/kern/blob/main/SECURITY.md) at
+the repository root. Do not open a public issue for an exploitable
+vulnerability before coordinating disclosure.
