@@ -150,51 +150,61 @@ pub fn create_checkpoint(
         ));
     };
 
-    let files_dir = checkpoint_dir.join("files");
-    fs::create_dir_all(&files_dir)?;
+    let build = (|| -> Result<CheckpointManifest> {
+        let files_dir = checkpoint_dir.join("files");
+        fs::create_dir_all(&files_dir)?;
 
-    let indexed = store.list_indexed_files()?;
-    let mut files: Vec<CheckpointFile> = Vec::new();
-    let mut total_bytes: i64 = 0;
+        let indexed = store.list_indexed_files()?;
+        let mut files: Vec<CheckpointFile> = Vec::new();
+        let mut total_bytes: i64 = 0;
 
-    for record in indexed {
-        let source = safe_project_target(&project.root, &record.path)?;
-        let source = match fs::metadata(&source) {
-            Ok(meta) if meta.is_file() => source,
-            Ok(_) => continue,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(KernError::Io(err)),
-        };
-        let bytes = fs::read(&source)?;
-        let digest = sha256_hex(&bytes);
-        let size = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
-        let blob = relative_to_fs(&files_dir, &record.path)?;
-        if let Some(parent) = blob.parent() {
-            fs::create_dir_all(parent)?;
+        for record in indexed {
+            let source = safe_project_target(&project.root, &record.path)?;
+            let source = match fs::metadata(&source) {
+                Ok(meta) if meta.is_file() => source,
+                Ok(_) => continue,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(KernError::Io(err)),
+            };
+            let bytes = fs::read(&source)?;
+            let digest = sha256_hex(&bytes);
+            let size = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
+            let blob = relative_to_fs(&files_dir, &record.path)?;
+            if let Some(parent) = blob.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(&blob, &bytes)?;
+            total_bytes = total_bytes.saturating_add(size);
+            files.push(CheckpointFile {
+                path: record.path,
+                sha256: digest,
+                size,
+            });
         }
-        fs::write(&blob, &bytes)?;
-        total_bytes = total_bytes.saturating_add(size);
-        files.push(CheckpointFile {
-            path: record.path,
-            sha256: digest,
-            size,
-        });
-    }
-    files.sort_by(|a, b| a.path.cmp(&b.path));
+        files.sort_by(|a, b| a.path.cmp(&b.path));
 
-    let manifest = CheckpointManifest {
-        schema_version: CHECKPOINT_SCHEMA_VERSION,
-        id,
-        created_at,
-        label,
-        files,
-        total_bytes,
-    };
-    let manifest_text = serde_json::to_string_pretty(&manifest)?;
-    let manifest_tmp = checkpoint_dir.join("manifest.json.tmp");
-    fs::write(&manifest_tmp, format!("{manifest_text}\n"))?;
-    fs::rename(&manifest_tmp, checkpoint_dir.join("manifest.json"))?;
-    Ok(manifest)
+        let manifest = CheckpointManifest {
+            schema_version: CHECKPOINT_SCHEMA_VERSION,
+            id,
+            created_at,
+            label,
+            files,
+            total_bytes,
+        };
+        let manifest_text = serde_json::to_string_pretty(&manifest)?;
+        let manifest_tmp = checkpoint_dir.join("manifest.json.tmp");
+        fs::write(&manifest_tmp, format!("{manifest_text}\n"))?;
+        fs::rename(&manifest_tmp, checkpoint_dir.join("manifest.json"))?;
+        Ok(manifest)
+    })();
+    match build {
+        Ok(manifest) => Ok(manifest),
+        Err(err) => {
+            // Do not leave a partial checkpoint directory without a manifest.
+            let _ = fs::remove_dir_all(&checkpoint_dir);
+            Err(err)
+        }
+    }
 }
 
 /// List checkpoints, newest first (created_at descending, then id ascending).
@@ -600,18 +610,17 @@ fn relative_to_fs(base: &Path, rel: &str) -> Result<PathBuf> {
 
 /// Whether metadata refers to a symlink, junction or other reparse point.
 fn is_link_like(metadata: &fs::Metadata) -> bool {
-    if metadata.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return true;
-        }
+        metadata.file_type().is_symlink()
+            || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
     }
-    false
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
 }
 
 /// Resolve a project-relative target for restore, refusing paths that pass
@@ -1057,16 +1066,45 @@ mod tests {
             return;
         }
         track(&store, "linkdir/secret.txt", b"outside original\n");
-        let manifest =
-            create_checkpoint(&project, &store, &CheckpointCreateOptions::default()).unwrap();
-        fs::write(outside.join("secret.txt"), b"outside modified\n").unwrap();
-        let preview = preview_restore(&project, &manifest.id).unwrap();
-        let err = apply_restore(&project, &manifest.id, &preview).unwrap_err();
+        // Checkpoint capture itself refuses to read through the symlink.
+        let err =
+            create_checkpoint(&project, &store, &CheckpointCreateOptions::default()).unwrap_err();
         assert!(matches!(err, KernError::InvalidInput(_)));
         assert_eq!(
             fs::read(outside.join("secret.txt")).unwrap(),
-            b"outside modified\n"
+            b"outside original\n"
         );
+
+        // A symlink swapped in after a checkpoint was created is refused on restore.
+        fs::remove_file(link.join("secret.txt")).unwrap();
+        let _ = fs::remove_file(&link);
+        let _ = fs::remove_dir(&link);
+        write(&project.root, "linkdir2/secret.txt", b"inside original\n");
+        track(&store, "linkdir2/secret.txt", b"inside original\n");
+        let manifest =
+            create_checkpoint(&project, &store, &CheckpointCreateOptions::default()).unwrap();
+        fs::remove_dir_all(project.root.join("linkdir2")).unwrap();
+        let link2 = project.root.join("linkdir2");
+        let link2_ok = {
+            #[cfg(windows)]
+            {
+                std::os::windows::fs::symlink_dir(&outside, &link2).is_ok()
+            }
+            #[cfg(not(windows))]
+            {
+                std::os::unix::fs::symlink(&outside, &link2).is_ok()
+            }
+        };
+        if link2_ok {
+            fs::write(outside.join("secret.txt"), b"outside modified\n").unwrap();
+            let preview = preview_restore(&project, &manifest.id).unwrap();
+            let err = apply_restore(&project, &manifest.id, &preview).unwrap_err();
+            assert!(matches!(err, KernError::InvalidInput(_)));
+            assert_eq!(
+                fs::read(outside.join("secret.txt")).unwrap(),
+                b"outside modified\n"
+            );
+        }
     }
 
     #[test]
