@@ -71,8 +71,13 @@
 - [x] P1 Release workflow (`.github/workflows/release.yml`) and packaging
       scripts for Linux x86_64/aarch64, macOS x86_64/arm64 and Windows x86_64
       with per-asset checksums and combined `SHA256SUMS.txt`.
-- [ ] P1 Publish the first tagged GitHub Release and verify the public
-      installers against the real release assets on all target platforms.
+- [x] P1 Publish `v0.1.0` tagged GitHub Release with Linux x86_64/aarch64,
+      macOS x86_64/arm64 and Windows x86_64 assets + checksums (run
+      50281089908); verified public Windows installer and CI Linux prebuilt
+      installer smoke against packaged assets.
+- [ ] P2 Manually run the public prebuilt installer on real macOS/Linux
+      machines (CI covers Linux download/verify/install; macOS assets are
+      published but not executed in these local checks).
 
 ## 2026-12-18 audit hardening (completed)
 

@@ -85,6 +85,10 @@ phase-based roadmap; versions are pre-1.0.
 - **Live harness check:** MCP server live-connected to Claude Code 2.1.352 in an
   isolated config (`claude mcp list` → `kern ... Connected`); Codex 0.179.0 and
   OpenCode 2.6.3 config parsing verified.
+- **Release published:** [Kern v0.1.0](https://github.com/thepinkpolo/kern/releases/tag/v0.1.0)
+  with five target archives, per-asset `.sha256` and `SHA256SUMS.txt`; public
+  Windows installer verified against the release and Linux prebuilt-installer
+  smoke added to CI.
 
 ### Known follow-ups
 

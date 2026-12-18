@@ -13,7 +13,7 @@ verification.
 
 | # | Criterion | Status | Evidence |
 | --- | --- | --- | --- |
-| 1 | Kern can be installed on supported operating systems. | Met (prebuilt infrastructure verified locally; hosted release workflow ready) | Single Rust workspace (MSRV 1.89). `scripts/install.sh` and `scripts/install.ps1` download checksum-verified prebuilt release binaries by default (no Rust required); `--from-source` builds from a checkout. Local verification on Windows 11: release build, package script produced `kern-x86_64-pc-windows-msvc.zip` + `.sha256`, installer downloaded it from a local HTTP mirror, verified SHA-256, installed `kern.exe` (`kern --version` = `kern 0.1.0`), rejected a tampered checksum without installing, uninstalled cleanly, and `-FromSource -NoBuild` worked. Cross-platform release workflow `.github/workflows/release.yml` builds Linux x86_64/aarch64, macOS x86_64/arm64 and Windows x86_64 natively and publishes assets on `v*` tags or manual dispatch. |
+| 1 | Kern can be installed on supported operating systems. | Met | Single Rust workspace (MSRV 1.89). `scripts/install.sh` and `scripts/install.ps1` download checksum-verified prebuilt release binaries by default (no Rust required); `--from-source` builds from a checkout. Release workflow run [50281089908](https://github.com/thepinkpolo/kern/actions/runs/50281089908) built and published [Kern v0.1.0](https://github.com/thepinkpolo/kern/releases/tag/v0.1.0) with five target archives (Linux x86_64/aarch64, macOS x86_64/arm64, Windows x86_64), per-asset `.sha256` files and `SHA256SUMS.txt`. Verification: the public PowerShell one-liner path installed `kern 0.1.0` from the real GitHub release and uninstalled cleanly; a local HTTP mirror run verified SHA-256, installed, rejected a tampered checksum without installing, and `-FromSource -NoBuild` worked; Linux prebuilt-installer smoke (download → verify → install → reject tampered checksum) passed in CI on Ubuntu. |
 | 2 | An existing project without Git history can be initialized. | Met | `init_without_git_preserves_source_and_builds_verified_baseline` initializes a non-Git fixture. A realistic non-Git, no-docs legacy JS/Node project (11 files incl. migrations, deploy, `.env`, binary asset) was initialized end-to-end; 11 files indexed, 2 skipped (`.env`, binary), 16 knowledge entries including explicit unknown gaps. `kern-project` has 36 tests. |
 | 3 | Initialization does not modify existing application source files. | Met | CLI test snapshots every project file before `init` and asserts byte equality afterwards; `kern-project` tests assert the same; `init` refuses to overwrite `.kern/`; init no longer creates machine-level `config.toml` as a side effect. |
 | 4 | A verified project baseline can be created. | Met | Reconstruction emits `verified_fact`, `inferred` (confidence ≤ 0.9) and `unknown` entries with source/observed time/confidence; `user_confirmed` is not fabricated by reconstruction and comes only from human `kern knowledge add` / `kern confirm`. Tests assert manifest facts, language/test/doc/config facts, inferred layout, explicit unknown gaps, stored derived ownership and bounded/redacted manifest fields. |
@@ -91,8 +91,9 @@ verification.
 
 1. Record a live Claude Code hook execution session (PreToolUse deny/ask/allow +
    SessionStart context) and set `runtime_tested: true` for the hook adapter.
-2. Publish a tagged GitHub Release through `.github/workflows/release.yml` and
-   run the documented installers against the real release assets.
-3. Add native adapters and live contract tests for additional harnesses (Codex,
+2. Add native adapters and live contract tests for additional harnesses (Codex,
    Gemini CLI, OpenCode, Cursor, Windsurf, Antigravity, Cline, Kilo Code) as
    they land.
+3. Run the public macOS/Linux prebuilt installers on real macOS/Linux machines
+   (downloaded assets are published and CI verifies the Linux installer; only
+   Windows was executed interactively on the maintainer machine).
