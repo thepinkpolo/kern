@@ -45,8 +45,8 @@ a phase-based roadmap; versions are pre-1.0.
   restore, plugins, integrate, mcp, hook and uninstall with human and JSON
   output, scriptable policy exit codes and install scripts.
 - **Docs & CI**: VitePress documentation site, README, CHANGELOG, ROADMAP,
-  CONTRIBUTING, SECURITY, cross-platform GitHub Actions CI, 237 automated tests,
-  13 CLI integration tests.
+  CONTRIBUTING, SECURITY, cross-platform GitHub Actions CI, 238 automated tests,
+  14 CLI integration tests.
 
 ### Known follow-ups
 

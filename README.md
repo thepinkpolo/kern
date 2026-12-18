@@ -279,7 +279,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --all-targets
 ```
 
-Current local verification (Windows 11, rustc 1.100.0): **237 tests passed, 0
+Current local verification (Windows 11, rustc 1.100.0): **238 tests passed, 0
 failed**; clippy and fmt clean. CI runs the same gates plus a release build on
 Ubuntu, Windows and macOS and builds the VitePress documentation site
 (`.github/workflows/ci.yml`).
