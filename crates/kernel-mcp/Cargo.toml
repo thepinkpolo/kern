@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 kernel-core = { path = "../kernel-core", version = "0.1.0" }
@@ -20,4 +21,4 @@ serde_json = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-kernel-project = { workspace = true }
+kernel-project = { path = "../kernel-project", version = "0.1.0" }
