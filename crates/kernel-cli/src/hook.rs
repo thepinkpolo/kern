@@ -195,7 +195,6 @@ fn handle_event(
     session_id: &str,
     event: &EventKind,
 ) -> Result<Option<Value>> {
-    let _ = project;
     match event {
         EventKind::SessionStart { .. } => {
             let request = ContextRequest {
@@ -240,8 +239,15 @@ fn handle_event(
                 return Ok(None);
             };
             let engine = PolicyEngine::new(&config.policy)?;
-            let action = Action::new(mapped.kind, mapped.target.clone())
-                .with_session(session_id.to_string());
+            let target = match mapped.kind {
+                kernel_core::action::ActionKind::FileWrite
+                | kernel_core::action::ActionKind::FileDelete => {
+                    kernel_core::action::relativize_to_root(&project.root, &mapped.target)
+                }
+                _ => mapped.target.clone(),
+            };
+            let action =
+                Action::new(mapped.kind, target.clone()).with_session(session_id.to_string());
             let decision = engine.evaluate(&action);
             let outcome = match decision.effect {
                 Effect::Allow => AuditOutcome::Allow,
@@ -250,32 +256,35 @@ fn handle_event(
             };
             let raw_input: String = redactor.redact(&input.to_string()).text;
             let redacted_input = util::truncate(&raw_input, 2000);
+            let redacted_target = redactor.redact(&target).text;
+            let audit_details = redactor.redact_json(&json!({
+                "tool": tool,
+                "tool_use_id": tool_use_id,
+                "action": mapped.kind.as_str(),
+                "target": redacted_target,
+                "input_preview": redacted_input,
+                "decision": decision,
+            }));
             util::audit(
                 store,
                 Some(session_id),
                 "hook.pre_tool_use",
-                Some(&format!("{}:{}", mapped.kind.as_str(), mapped.target)),
+                Some(&format!("{}:{}", mapped.kind.as_str(), redacted_target)),
                 outcome,
-                json!({
-                    "tool": tool,
-                    "tool_use_id": tool_use_id,
-                    "action": mapped.kind.as_str(),
-                    "target": mapped.target,
-                    "input_preview": redacted_input,
-                    "decision": decision,
-                }),
+                audit_details,
                 decision
                     .matched_rules
                     .first()
                     .map(|rule| rule.rule_id.as_str()),
             )?;
+            let reason = redactor.redact(&decision.reason).text;
             let decision = match decision.effect {
                 Effect::Allow => PreToolDecision::Allow,
                 Effect::RequireApproval => PreToolDecision::Ask {
-                    reason: format!("KERNEL policy requires approval: {}", decision.reason),
+                    reason: format!("Kern policy requires approval: {reason}"),
                 },
                 Effect::Deny => PreToolDecision::Deny {
-                    reason: format!("KERNEL policy denied this action: {}", decision.reason),
+                    reason: format!("Kern policy denied this action: {reason}"),
                 },
             };
             Ok(pre_tool_use_output(&decision))
@@ -290,11 +299,12 @@ fn handle_event(
             if !*failed {
                 return Ok(None);
             }
-            let command = tool_action(tool, input)
+            let raw_command = tool_action(tool, input)
                 .filter(|action| action.kind == kernel_core::action::ActionKind::Command)
                 .map(|action| action.target)
                 .filter(|target| !target.trim().is_empty())
                 .unwrap_or_else(|| tool.clone());
+            let command = redactor.redact(&raw_command).text;
             let output_text = match output {
                 Some(Value::String(text)) => text.clone(),
                 Some(other) => other.to_string(),
@@ -306,24 +316,25 @@ fn handle_event(
             let redacted = redactor.redact(&output_text).text;
             let outcome =
                 kernel_coordination::report_failure(store, &command, &redacted, Some(session_id))?;
+            let audit_details = redactor.redact_json(&json!({
+                "command": command,
+                "signature": outcome.record.signature,
+                "count": outcome.record.count,
+                "repeated": outcome.repeated,
+                "tool": tool,
+            }));
             util::audit(
                 store,
                 Some(session_id),
                 "hook.failure",
                 Some(&outcome.record.signature),
                 AuditOutcome::Info,
-                json!({
-                    "command": command,
-                    "signature": outcome.record.signature,
-                    "count": outcome.record.count,
-                    "repeated": outcome.repeated,
-                    "tool": tool,
-                }),
+                audit_details,
                 None,
             )?;
             if outcome.repeated {
                 Ok(Some(post_tool_failure_output(&format!(
-                    "KERNEL: this failure has occurred {} times before (signature {}). Consider changing approach instead of repeating it.",
+                    "Kern: this failure has occurred {} times before (signature {}). Consider changing approach instead of repeating it.",
                     outcome.record.count, outcome.record.signature
                 ))))
             } else {
@@ -337,7 +348,7 @@ fn handle_event(
                 "hook.pre_compact",
                 None,
                 AuditOutcome::Info,
-                json!({ "trigger": trigger }),
+                redactor.redact_json(&json!({ "trigger": trigger })),
                 None,
             )?;
             Ok(None)
@@ -349,7 +360,7 @@ fn handle_event(
                 "hook.stop",
                 None,
                 AuditOutcome::Info,
-                json!({ "reason": reason }),
+                redactor.redact_json(&json!({ "reason": reason })),
                 None,
             )?;
             Ok(None)

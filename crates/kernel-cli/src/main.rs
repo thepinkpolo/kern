@@ -92,7 +92,9 @@ fn cmd_init(json: bool, dir: Option<&Path>, args: InitArgs) -> Result<i32> {
     let project = ProjectPaths::new(target);
     let kernels = util::kernels()?;
     kernels.ensure_home()?;
-    let global = GlobalConfig::load_or_create(&kernels)?;
+    // Do not create machine-level config as a side effect of init; defaults
+    // apply when no file exists and init only creates `.kernel/` + registry.
+    let global = util::load_global(&kernels)?;
     let options = kernel_project::InitOptions {
         name: args.name,
         description: args.description,
@@ -313,10 +315,11 @@ fn cmd_index(json: bool, dir: Option<&Path>, args: IndexArgs) -> Result<i32> {
     let project = util::discover_project(dir)?;
     let config = load_project_config(&project)?;
     let mut store = util::open_store(&project)?;
+    let redactor = util::cli_redactor()?;
     let report = if args.rebuild {
-        kernel_project::rebuild_knowledge(&project, &config, &mut store)?
+        kernel_project::rebuild_knowledge_with_redactor(&project, &config, &mut store, &redactor)?
     } else {
-        kernel_project::refresh_project(&project, &config, &mut store)?
+        kernel_project::refresh_project_with_redactor(&project, &config, &mut store, &redactor)?
     };
     if json {
         util::print_json(&report)?;
@@ -340,7 +343,9 @@ fn cmd_export(json: bool, dir: Option<&Path>) -> Result<i32> {
     let project = util::discover_project(dir)?;
     let config = load_project_config(&project)?;
     let store = util::open_store(&project)?;
-    let exports = kernel_project::export_markdown(&project, &store, &config)?;
+    let redactor = util::cli_redactor()?;
+    let exports =
+        kernel_project::export_markdown_with_redactor(&project, &store, &config, &redactor)?;
     if json {
         util::print_json(&json!({
             "directory": project.exports_dir.to_string_lossy(),
@@ -363,7 +368,7 @@ fn cmd_uninstall(json: bool, dir: Option<&Path>, args: UninstallArgs) -> Result<
     let project = util::discover_project(dir)?;
     let kernels = util::kernels()?;
     let registry_path = kernels.registry();
-    let mut registry = match Registry::load(&registry_path) {
+    let registry = match Registry::load(&registry_path) {
         Ok(registry) => Some(registry),
         Err(err) => {
             if args.purge_home {
@@ -424,10 +429,21 @@ fn cmd_uninstall(json: bool, dir: Option<&Path>, args: UninstallArgs) -> Result<
                 registry_path.display()
             );
             if args.purge_home {
+                let (removable, preserved) = machine_home_inventory(&kernels.home)?;
                 println!(
-                    "  {} machine-level KERNEL home {} (removes global config and registry for ALL projects; their project data is untouched)",
-                    if home_exists { "remove" } else { "absent" },
-                    kernels.home.display()
+                    "  machine-level Kern home {}: remove {} known file(s), preserve {} other entry/entries",
+                    kernels.home.display(),
+                    removable.len(),
+                    preserved.len()
+                );
+                for path in &removable {
+                    println!("    remove  {}", path.display());
+                }
+                for name in &preserved {
+                    println!("    keep    {name}");
+                }
+                println!(
+                    "  Note: only Kern config/registry files are removed. Other files and other projects' .kernel directories are untouched."
                 );
             }
             println!("Application source files are never touched.");
@@ -453,17 +469,32 @@ fn cmd_uninstall(json: bool, dir: Option<&Path>, args: UninstallArgs) -> Result<
     }
 
     let mut registry_entry_removed = false;
-    if let Some(registry) = registry.as_mut() {
-        if registry.unregister_path(&project.root).is_some() {
-            registry_entry_removed = true;
-            registry.save(&registry_path)?;
-        }
+    if registry.is_some() {
+        registry_entry_removed =
+            Registry::unregister_project_in_home(&kernels, &project.root)?.is_some();
     }
 
     let mut home_purged = false;
+    let mut home_removed_files: Vec<String> = Vec::new();
+    let mut home_preserved: Vec<String> = Vec::new();
     if args.purge_home && kernels.home.exists() {
-        fs::remove_dir_all(&kernels.home)?;
-        home_purged = true;
+        let (removable, preserved) = machine_home_inventory(&kernels.home)?;
+        for path in &removable {
+            if path.is_dir() {
+                // Lock directories are removed only if empty.
+                if fs::remove_dir(path).is_ok() {
+                    home_removed_files.push(path.to_string_lossy().to_string());
+                } else {
+                    home_preserved.push(path.to_string_lossy().to_string());
+                }
+            } else {
+                fs::remove_file(path)?;
+                home_removed_files.push(path.to_string_lossy().to_string());
+            }
+        }
+        home_preserved.extend(preserved);
+        // Remove the directory only when it is now empty; never recursive.
+        home_purged = fs::remove_dir(&kernels.home).is_ok();
     }
 
     if json {
@@ -474,6 +505,8 @@ fn cmd_uninstall(json: bool, dir: Option<&Path>, args: UninstallArgs) -> Result<
             "registry_entry_removed": registry_entry_removed,
             "home_purged": home_purged,
             "home_dir": kernels.home.to_string_lossy(),
+            "home_removed_files": home_removed_files,
+            "home_preserved": home_preserved,
         }))?;
     } else {
         println!(
@@ -496,18 +529,55 @@ fn cmd_uninstall(json: bool, dir: Option<&Path>, args: UninstallArgs) -> Result<
         );
         if args.purge_home {
             println!(
-                "{} machine-level KERNEL home {}",
+                "Machine-level files: removed {} known file(s); {} home directory {}",
+                home_removed_files.len(),
                 if home_purged {
-                    "Removed"
+                    "removed empty"
+                } else if home_preserved.is_empty() {
+                    "was not present:"
                 } else {
-                    "Not present:"
+                    "kept non-empty (other files preserved):"
                 },
                 kernels.home.display()
             );
+            for name in &home_preserved {
+                println!("  kept {name}");
+            }
         }
         println!("Application source files were not modified.");
     }
     Ok(0)
+}
+
+/// Inventory machine-level Kern home entries without deleting anything.
+/// Only recognized Kern files are removable; arbitrary files are preserved.
+fn machine_home_inventory(home: &Path) -> Result<(Vec<std::path::PathBuf>, Vec<String>)> {
+    let mut removable = Vec::new();
+    let mut preserved = Vec::new();
+    if !home.is_dir() {
+        return Ok((removable, preserved));
+    }
+    let mut entries: Vec<_> = fs::read_dir(home)?.filter_map(|entry| entry.ok()).collect();
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if path.is_file() {
+            let is_registry = name == "registry.json" && Registry::load(&path).is_ok();
+            let is_config = name == "config.toml" && GlobalConfig::load(&path).is_ok();
+            let is_tmp = name.starts_with("registry.json.") && name.ends_with(".tmp");
+            if is_registry || is_config || is_tmp {
+                removable.push(path);
+            } else {
+                preserved.push(name);
+            }
+        } else if name == "registry.lock" && path.is_dir() {
+            removable.push(path);
+        } else {
+            preserved.push(name);
+        }
+    }
+    Ok((removable, preserved))
 }
 
 // ---------------------------------------------------------------------------
@@ -629,6 +699,7 @@ fn parse_priority(value: Option<&str>) -> Result<Option<TaskPriority>> {
 fn cmd_tasks(json: bool, dir: Option<&Path>, command: TasksCommand) -> Result<i32> {
     let project = util::discover_project(dir)?;
     let mut store = util::open_store(&project)?;
+    let redactor = util::cli_redactor()?;
     match command {
         TasksCommand::List {
             status,
@@ -698,8 +769,8 @@ fn cmd_tasks(json: bool, dir: Option<&Path>, command: TasksCommand) -> Result<i3
             session,
             allow_duplicate,
         } => {
-            let mut input = NewTask::new(title);
-            input.description = description;
+            let mut input = NewTask::new(redactor.redact(&title).text);
+            input.description = redactor.redact(&description).text;
             input.priority = priority.parse::<TaskPriority>()?;
             input.files = files;
             input.dependencies = depends_on;
@@ -793,6 +864,7 @@ fn cmd_tasks(json: bool, dir: Option<&Path>, command: TasksCommand) -> Result<i3
             evidence,
             session,
         } => {
+            let evidence = redactor.redact(&evidence).text;
             let task = kernel_coordination::complete_task(
                 &store,
                 &task_id,
@@ -812,6 +884,7 @@ fn cmd_tasks(json: bool, dir: Option<&Path>, command: TasksCommand) -> Result<i3
             note,
         } => {
             let status = status.parse::<TaskStatus>()?;
+            let note = note.map(|value| redactor.redact(&value).text);
             let task = kernel_coordination::set_task_status(
                 &store,
                 &task_id,
@@ -845,6 +918,7 @@ fn cmd_tasks(json: bool, dir: Option<&Path>, command: TasksCommand) -> Result<i3
                         .collect(),
                 )
             };
+            let description = description.map(|value| redactor.redact(&value).text);
             let task = kernel_coordination::update_task(
                 &store,
                 &task_id,
@@ -887,7 +961,9 @@ fn cmd_tasks(json: bool, dir: Option<&Path>, command: TasksCommand) -> Result<i3
             to,
             note,
         } => {
-            let result = kernel_coordination::handoff_task(&store, &task_id, &from, &to, &note)?;
+            let note = redactor.redact(&note).text;
+            let result =
+                kernel_coordination::handoff_task(&mut store, &task_id, &from, &to, &note)?;
             if json {
                 util::print_json(&result)?;
             } else {
@@ -1042,13 +1118,13 @@ fn cmd_knowledge(json: bool, dir: Option<&Path>, command: KnowledgeCommand) -> R
             let redactor = util::make_redactor(&global)?;
             let title = redactor.redact(title.trim()).text;
             let content = redactor.redact(content.trim()).text;
-            let owner = if provenance == Provenance::UserConfirmed {
-                Some("user".to_string())
-            } else {
-                None
-            };
             let source = source
+                .map(|value| redactor.redact(&value).text)
                 .or_else(|| (provenance == Provenance::UserConfirmed).then(|| "user".to_string()));
+            let tags = tags
+                .into_iter()
+                .map(|tag| redactor.redact(&tag).text)
+                .collect();
             let input = NewKnowledge {
                 kind,
                 title,
@@ -1061,7 +1137,7 @@ fn cmd_knowledge(json: bool, dir: Option<&Path>, command: KnowledgeCommand) -> R
                 tags,
                 observed_at: None,
                 valid_until: None,
-                owner,
+                owner: Some("user".to_string()),
             };
             let entry = store.insert_knowledge(&input)?;
             util::audit(
@@ -1197,6 +1273,7 @@ fn cmd_policies(json: bool, dir: Option<&Path>, command: PoliciesCommand) -> Res
     let project = util::discover_project(dir)?;
     let config = load_project_config(&project)?;
     let engine = kernel_policy::PolicyEngine::new(&config.policy)?;
+    let redactor = util::cli_redactor()?;
     match command {
         PoliciesCommand::List => {
             let summary = engine.summary();
@@ -1234,6 +1311,12 @@ fn cmd_policies(json: bool, dir: Option<&Path>, command: PoliciesCommand) -> Res
             session,
         } => {
             let kind = action.parse::<ActionKind>()?;
+            let target = match kind {
+                ActionKind::FileWrite | ActionKind::FileDelete => {
+                    kernel_core::action::relativize_to_root(&project.root, &target)
+                }
+                _ => target,
+            };
             let action_obj = kernel_policy::Action::new(kind, target.clone())
                 .with_session(session.clone().unwrap_or_else(|| "cli".into()));
             let decision = engine.evaluate(&action_obj);
@@ -1242,13 +1325,15 @@ fn cmd_policies(json: bool, dir: Option<&Path>, command: PoliciesCommand) -> Res
                 kernel_policy::Effect::RequireApproval => AuditOutcome::RequireApproval,
                 kernel_policy::Effect::Deny => AuditOutcome::Deny,
             };
+            let audit_subject = format!("{}:{}", kind.as_str(), redactor.redact(&target).text);
+            let audit_details = redactor.redact_json(&serde_json::to_value(&decision)?);
             util::audit(
                 &store_for_audit(&project)?,
                 session.as_deref().or(Some("cli")),
                 "policy.check",
-                Some(&format!("{}:{}", kind.as_str(), target)),
+                Some(&audit_subject),
                 outcome,
-                serde_json::to_value(&decision)?,
+                audit_details,
                 decision.matched_rules.first().map(|r| r.rule_id.as_str()),
             )?;
             if json {
@@ -1537,18 +1622,24 @@ fn cmd_usage(json: bool, dir: Option<&Path>, command: UsageCommand) -> Result<i3
                         .unwrap_or_default()
                 );
                 println!("  Events:                     {}", summary.events);
-                println!("  Measured tokens:            {} (reported by harnesses; consumption, not savings)", summary.measured_tokens);
                 println!(
-                    "  Estimated tokens saved:     {} (estimate only)",
+                    "  Measured tokens:            {} (when recorded by a harness integration; not populated automatically yet)",
+                    summary.measured_tokens
+                );
+                println!(
+                    "  Estimated tokens saved:     {} (estimate only, net of Kern framing overhead per event)",
                     summary.estimated_tokens_saved
                 );
                 println!("  Bytes returned:             {}", summary.bytes_returned);
-                println!("  KERNEL overhead bytes:      {}", summary.overhead_bytes);
                 println!(
-                    "  Net estimated tokens saved: {} (estimated savings minus overhead tokens)",
+                    "  KERNEL overhead bytes:      {} (reported separately; not deducted twice)",
+                    summary.overhead_bytes
+                );
+                println!(
+                    "  Net estimated tokens saved: {} (sum of per-event net estimates)",
                     summary.net_estimated_tokens_saved
                 );
-                println!("Estimates are not measurements. KERNEL does not claim subscription quota improvements.");
+                println!("Estimates are not measurements. Kern does not claim subscription quota improvements.");
             }
         }
         UsageCommand::List { limit, since } => {
@@ -1655,6 +1746,7 @@ fn cmd_failures(json: bool, dir: Option<&Path>, command: FailuresCommand) -> Res
 fn cmd_messages(json: bool, dir: Option<&Path>, command: MessagesCommand) -> Result<i32> {
     let project = util::discover_project(dir)?;
     let store = util::open_store(&project)?;
+    let redactor = util::cli_redactor()?;
     match command {
         MessagesCommand::Send {
             from,
@@ -1664,6 +1756,7 @@ fn cmd_messages(json: bool, dir: Option<&Path>, command: MessagesCommand) -> Res
             body,
         } => {
             let kind = kind.parse::<MessageKind>()?;
+            let body = redactor.redact(&body).text;
             let message = kernel_coordination::send_message(
                 &store,
                 &from,
@@ -2061,22 +2154,50 @@ fn cmd_integrate(json: bool, dir: Option<&Path>, args: IntegrateArgs) -> Result<
         return Ok(0);
     }
 
-    let backup_dir = project
-        .kernel_dir
-        .join("backups")
-        .join(format!("integrate-{}", util::backup_stamp()));
+    let backup_dir = project.kernel_dir.join("backups").join(format!(
+        "integrate-{}-{}",
+        util::backup_stamp(),
+        util::unique_suffix()
+    ));
     let mut actions: Vec<String> = Vec::new();
     let mut backups: Vec<String> = Vec::new();
 
     // Validate both existing files before writing anything so a malformed
-    // second file cannot leave a partially merged configuration behind.
+    // or wrong-shaped second file cannot leave a partially merged config.
     let mcp_path = project.root.join(".mcp.json");
     let hooks_path = project.root.join(".claude/settings.json");
     let mut mcp_json = read_json_object_or_empty(&mcp_path)?;
     let mut hooks_json = read_json_object_or_empty(&hooks_path)?;
+    if mcp_json
+        .get("mcpServers")
+        .is_some_and(|value| !value.is_object())
+    {
+        return Err(KernelError::Config(
+            "refusing to modify .mcp.json: `mcpServers` exists but is not a JSON object".into(),
+        ));
+    }
+    if let Some(existing_hooks) = hooks_json.get("hooks") {
+        let Some(hooks_map) = existing_hooks.as_object() else {
+            return Err(KernelError::Config(
+                "refusing to modify .claude/settings.json: `hooks` exists but is not a JSON object"
+                    .into(),
+            ));
+        };
+        if let Some(fragment_hooks) = hooks_fragment.get("hooks").and_then(Value::as_object) {
+            for event in fragment_hooks.keys() {
+                if let Some(existing_event) = hooks_map.get(event) {
+                    if !existing_event.is_array() {
+                        return Err(KernelError::Config(format!(
+                            "refusing to modify .claude/settings.json: `hooks.{event}` exists but is not a JSON array"
+                        )));
+                    }
+                }
+            }
+        }
+    }
 
     // --- .mcp.json ---
-    let mcp_servers = ensure_object(&mut mcp_json, "mcpServers");
+    let mcp_servers = ensure_object(&mut mcp_json, "mcpServers", ".mcp.json")?;
     if mcp_servers.contains_key("kernel") {
         actions.push(".mcp.json: kept existing mcpServers.kernel entry".into());
     } else {
@@ -2088,11 +2209,11 @@ fn cmd_integrate(json: bool, dir: Option<&Path>, args: IntegrateArgs) -> Result<
     }
 
     // --- .claude/settings.json ---
-    let hooks_obj = ensure_object(&mut hooks_json, "hooks");
+    let hooks_obj = ensure_object(&mut hooks_json, "hooks", ".claude/settings.json")?;
     let mut changed = false;
     if let Some(fragment_hooks) = hooks_fragment.get("hooks").and_then(Value::as_object) {
         for (event, groups) in fragment_hooks {
-            let target = ensure_array(hooks_obj, event);
+            let target = ensure_array(hooks_obj, event, ".claude/settings.json")?;
             let already = target.iter().any(|group| {
                 group
                     .get("hooks")
@@ -2188,24 +2309,45 @@ fn read_json_object_or_empty(path: &Path) -> Result<Value> {
     Ok(value)
 }
 
-fn ensure_object<'a>(value: &'a mut Value, key: &str) -> &'a mut serde_json::Map<String, Value> {
-    if !value.get(key).is_some_and(Value::is_object) {
-        value[key] = json!({});
+fn ensure_object<'a>(
+    value: &'a mut Value,
+    key: &str,
+    file_label: &str,
+) -> Result<&'a mut serde_json::Map<String, Value>> {
+    match value.get(key) {
+        Some(Value::Object(_)) => {}
+        Some(_) => {
+            return Err(KernelError::Config(format!(
+                "refusing to modify {file_label}: `{key}` exists but is not a JSON object"
+            )))
+        }
+        None => {
+            value[key] = json!({});
+        }
     }
-    value[key].as_object_mut().expect("object inserted above")
+    Ok(value[key].as_object_mut().expect("object checked above"))
 }
 
 fn ensure_array<'a>(
     object: &'a mut serde_json::Map<String, Value>,
     key: &str,
-) -> &'a mut Vec<Value> {
-    if !object.get(key).is_some_and(Value::is_array) {
-        object.insert(key.to_string(), json!([]));
+    file_label: &str,
+) -> Result<&'a mut Vec<Value>> {
+    match object.get(key) {
+        Some(Value::Array(_)) => {}
+        Some(_) => {
+            return Err(KernelError::Config(format!(
+                "refusing to modify {file_label}: `{key}` exists but is not a JSON array"
+            )))
+        }
+        None => {
+            object.insert(key.to_string(), json!([]));
+        }
     }
-    object
+    Ok(object
         .get_mut(key)
         .and_then(Value::as_array_mut)
-        .expect("array inserted above")
+        .expect("array checked above"))
 }
 
 fn backup_file(
@@ -2239,6 +2381,15 @@ fn write_json_pretty(path: &Path, value: &Value) -> Result<()> {
     }
     let mut text = serde_json::to_string_pretty(value)?;
     text.push('\n');
-    fs::write(path, text)?;
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "config.json".to_string());
+    let tmp = path.with_file_name(format!(".{file_name}.tmp-{}", util::unique_suffix()));
+    fs::write(&tmp, text)?;
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(KernelError::Io(err));
+    }
     Ok(())
 }

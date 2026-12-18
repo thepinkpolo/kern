@@ -220,6 +220,26 @@ fn knowledge_persists_between_processes_and_context_keeps_critical_rules() {
     let listed = env.json(&["--json", "knowledge", "show", &id]);
     assert_eq!(listed["title"], "Never edit generated files");
 
+    // Manual verified_fact knowledge is user-owned and survives indexing.
+    let manual = env.json(&[
+        "--json",
+        "knowledge",
+        "add",
+        "--kind",
+        "fact",
+        "--title",
+        "Manual verified fact",
+        "--content",
+        "This must survive kernel index.",
+        "--provenance",
+        "verified_fact",
+    ]);
+    let manual_id = manual["id"].as_str().unwrap().to_string();
+    assert_eq!(manual["owner"], "user");
+    env.json(&["--json", "index"]);
+    let after_index = env.json(&["--json", "knowledge", "show", &manual_id]);
+    assert_eq!(after_index["title"], "Manual verified fact");
+
     // FTS search across processes.
     let hits = env.json(&["--json", "knowledge", "search", "generated"]);
     assert!(hits.as_array().unwrap().iter().any(|hit| hit["id"] == id));
@@ -352,7 +372,7 @@ fn doctor_json_reports_health_and_detects_broken_configs() {
     assert!(output.status.success(), "warnings should not fail doctor");
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["summary"]["errors"], 0);
-    assert_eq!(report["project"]["schema_version"], 1);
+    assert_eq!(report["project"]["schema_version"], 2);
     let ids: Vec<&str> = report["diagnostics"]
         .as_array()
         .unwrap()
@@ -531,6 +551,26 @@ fn coordinator_workflow_tasks_locks_messages_and_policy() {
     assert_eq!(denied.status.code(), Some(20));
     let denied_json: Value = serde_json::from_slice(&denied.stdout).unwrap();
     assert_eq!(denied_json["effect"], "deny");
+
+    // Absolute paths must not bypass project-relative protected-path rules.
+    let abs_env = env.project.join(".env");
+    let abs_denied = env.run(&[
+        "--json",
+        "policies",
+        "check",
+        "file_write",
+        abs_env.to_str().unwrap(),
+    ]);
+    assert_eq!(abs_denied.status.code(), Some(20));
+    let abs_git = env.project.join(".git").join("config");
+    let abs_git_check = env.run(&[
+        "--json",
+        "policies",
+        "check",
+        "file_write",
+        abs_git.to_str().unwrap(),
+    ]);
+    assert_eq!(abs_git_check.status.code(), Some(20));
     let approval = env.run(&[
         "--json",
         "policies",
@@ -552,7 +592,7 @@ fn coordinator_workflow_tasks_locks_messages_and_policy() {
         "--limit",
         "10",
     ]);
-    assert_eq!(audit.as_array().unwrap().len(), 3);
+    assert_eq!(audit.as_array().unwrap().len(), 5);
 
     // Repeated failures are detected with normalized signatures.
     let failure_report = env.run(&["--json", "hook", "claude-code"]);
@@ -593,6 +633,24 @@ fn claude_code_hook_enforces_policy_and_reports_context() {
         .as_str()
         .unwrap()
         .contains("protected_paths"));
+
+    // Absolute paths in tool input must not bypass protected paths.
+    let absolute_env = env.project.join(".env");
+    let abs_input = serde_json::json!({
+        "hook_event_name": "PreToolUse",
+        "session_id": "ext-hook",
+        "cwd": ".",
+        "tool_name": "Write",
+        "tool_input": { "file_path": absolute_env.to_string_lossy(), "content": "x" }
+    })
+    .to_string();
+    let output = env.run_with_stdin(&["hook", "claude-code"], Some(&abs_input));
+    assert!(output.status.success());
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        response["hookSpecificOutput"]["permissionDecision"], "deny",
+        "absolute .env path should be relativized and denied"
+    );
 
     // Approval command -> ask.
     let ask_input = r#"{"hook_event_name":"PreToolUse","session_id":"ext-hook","cwd":".","tool_name":"Bash","tool_input":{"command":"git push origin main"}}"#;
@@ -702,6 +760,10 @@ fn integrate_merges_config_safely_and_is_idempotent() {
         .iter()
         .any(|group| group.to_string().contains("kernel hook claude-code")));
     assert!(settings["hooks"]["SessionStart"].is_array());
+    assert!(
+        settings["hooks"]["PostToolUseFailure"].is_array(),
+        "repeated-failure feedback hook must be part of the generated config"
+    );
 
     // Backups were written under .kernel/backups.
     let backups = env.project.join(".kernel/backups");
@@ -749,6 +811,232 @@ fn integrate_refuses_partial_changes_when_existing_json_is_invalid() {
         fs::read_to_string(env.project.join(".claude/settings.json")).unwrap(),
         "{ not json"
     );
+}
+
+#[test]
+fn integrate_refuses_mismatched_config_shapes() {
+    let env = TestEnv::new();
+    env.init();
+    fs::write(
+        env.project.join(".mcp.json"),
+        r#"{"mcpServers":"custom-string"}"#,
+    )
+    .unwrap();
+    let output = env.run(&["--json", "integrate", "claude-code", "--yes"]);
+    assert!(!output.status.success());
+    assert_eq!(
+        fs::read_to_string(env.project.join(".mcp.json")).unwrap(),
+        r#"{"mcpServers":"custom-string"}"#
+    );
+    assert!(!env.project.join(".claude/settings.json").exists());
+
+    fs::remove_file(env.project.join(".mcp.json")).unwrap();
+    fs::create_dir_all(env.project.join(".claude")).unwrap();
+    fs::write(
+        env.project.join(".claude/settings.json"),
+        r#"{"hooks":["user-hook"]}"#,
+    )
+    .unwrap();
+    let output = env.run(&["--json", "integrate", "claude-code", "--yes"]);
+    assert!(!output.status.success());
+    assert_eq!(
+        fs::read_to_string(env.project.join(".claude/settings.json")).unwrap(),
+        r#"{"hooks":["user-hook"]}"#
+    );
+    assert!(!env.project.join(".mcp.json").exists());
+}
+
+#[test]
+fn secrets_are_redacted_in_audit_failures_messages_tasks_and_exports() {
+    let env = TestEnv::new();
+    env.init();
+    let token = "sk-ant-abcdefghijklmnopqrstuvwxyz123456";
+    let session = env.json(&["--json", "sessions", "register", "--harness", "codex"]);
+    let sid = session["id"].as_str().unwrap();
+
+    // Hook policy audit for a command carrying credentials.
+    let hook_input = serde_json::json!({
+        "hook_event_name": "PreToolUse",
+        "session_id": "secret-hook",
+        "cwd": ".",
+        "tool_name": "Bash",
+        "tool_input": {"command": format!("curl -H 'Authorization: Bearer {token}' https://user:hunter2secret@example.test/x")}
+    })
+    .to_string();
+    let output = env.run_with_stdin(&["hook", "claude-code"], Some(&hook_input));
+    assert!(output.status.success());
+
+    // Repeated failure with a secret in command and output.
+    for _ in 0..2 {
+        let fail_input = serde_json::json!({
+            "hook_event_name": "PostToolUseFailure",
+            "session_id": "secret-hook",
+            "cwd": ".",
+            "tool_name": "Bash",
+            "tool_input": {"command": format!("/usr/bin/tool --token {token} run")},
+            "error": format!("failed using {token} at line 12")
+        })
+        .to_string();
+        env.run_with_stdin(&["hook", "claude-code"], Some(&fail_input));
+    }
+
+    let policy = env.run(&[
+        "--json",
+        "policies",
+        "check",
+        "command",
+        &format!("deploy --key {token}"),
+    ]);
+    assert_eq!(policy.status.code(), Some(10));
+
+    env.json(&[
+        "--json",
+        "tasks",
+        "add",
+        &format!("Task with {token}"),
+        "--description",
+        &format!("desc {token}"),
+        "--session",
+        sid,
+    ]);
+    let tasks = env.json(&["--json", "tasks", "list"]);
+    let task_id = tasks.as_array().unwrap()[0]["id"].as_str().unwrap();
+    env.json(&["--json", "tasks", "claim", task_id, "--session", sid]);
+    env.json(&[
+        "--json",
+        "tasks",
+        "complete",
+        task_id,
+        "--session",
+        sid,
+        "--evidence",
+        &format!("passed with {token}"),
+    ]);
+
+    env.json(&[
+        "--json",
+        "messages",
+        "send",
+        "--from",
+        sid,
+        "--kind",
+        "finding",
+        &format!("secret {token}"),
+    ]);
+    env.json(&[
+        "--json",
+        "knowledge",
+        "add",
+        "--kind",
+        "fact",
+        "--title",
+        &format!("Source secret {token}"),
+        "--content",
+        "safe content",
+        "--source",
+        &format!("https://u:hunter2secret@example.test/{token}"),
+        "--tag",
+        &format!("key={token}"),
+    ]);
+
+    env.json(&["--json", "export"]);
+    let outputs_to_check = [
+        env.json(&["--json", "audit", "list", "--limit", "200"])
+            .to_string(),
+        env.json(&["--json", "failures", "list", "--all"])
+            .to_string(),
+        env.json(&["--json", "messages", "inbox", "--session", sid, "--all"])
+            .to_string(),
+        env.json(&["--json", "tasks", "show", task_id]).to_string(),
+        env.json(&["--json", "knowledge", "list", "--limit", "500"])
+            .to_string(),
+    ];
+    for output in outputs_to_check {
+        assert!(
+            !output.contains(token),
+            "secret leaked in CLI JSON output: {output}"
+        );
+        assert!(
+            !output.contains("hunter2secret"),
+            "URL credential leaked: {output}"
+        );
+    }
+    let exports_dir = env.project.join(".kernel/exports");
+    for entry in fs::read_dir(&exports_dir).unwrap() {
+        let text = fs::read_to_string(entry.unwrap().path()).unwrap();
+        assert!(!text.contains(token), "secret leaked in exports");
+        assert!(
+            !text.contains("hunter2secret"),
+            "URL credential leaked in exports"
+        );
+    }
+}
+
+#[test]
+fn custom_redaction_patterns_apply_to_cli_mcp_reconstruction_and_exports() {
+    let env = TestEnv::new();
+    env.init();
+    fs::create_dir_all(&env.home).unwrap();
+    fs::write(
+        env.home.join("config.toml"),
+        "version = 1\n[redaction]\nenabled = true\nextra_patterns = [\"ACME_[A-Z0-9]{8}\"]\n[plugins]\nenabled = false\ntrusted = []\n",
+    )
+    .unwrap();
+
+    // Derived knowledge from a manifest description.
+    fs::write(
+        env.project.join("package.json"),
+        r#"{"name":"fixture","version":"1.0.0","description":"partner ACME_1234ABCD secret"}"#,
+    )
+    .unwrap();
+    env.json(&["--json", "index"]);
+    let knowledge = env.json(&["--json", "knowledge", "list", "--limit", "500"]);
+    assert!(!knowledge.to_string().contains("ACME_1234ABCD"));
+
+    // CLI knowledge add.
+    env.json(&[
+        "--json",
+        "knowledge",
+        "add",
+        "--kind",
+        "fact",
+        "--title",
+        "Partner",
+        "--content",
+        "uses ACME_1234ABCD",
+    ]);
+
+    // MCP add/search uses the same machine configuration.
+    let mcp_input = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"kernel_add_knowledge","arguments":{"kind":"fact","title":"MCP ACME_1234ABCD","content":"token ACME_1234ABCD"}}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kernel_search_knowledge","arguments":{"query":"ACME"}}}"#,
+        "\n",
+    );
+    let output = env.run_with_stdin(&["mcp"], Some(mcp_input));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains("ACME_1234ABCD"),
+        "MCP output leaked custom token: {stdout}"
+    );
+    let knowledge = env.json(&["--json", "knowledge", "list", "--limit", "500"]);
+    assert!(!knowledge.to_string().contains("ACME_1234ABCD"));
+
+    env.json(&["--json", "export"]);
+    let exports_dir = env.project.join(".kernel/exports");
+    for entry in fs::read_dir(&exports_dir).unwrap() {
+        let entry = entry.unwrap();
+        let text = fs::read_to_string(entry.path()).unwrap();
+        assert!(
+            !text.contains("ACME_1234ABCD"),
+            "custom token leaked in {}",
+            entry.file_name().to_string_lossy()
+        );
+    }
+    let knowledge_md = fs::read_to_string(exports_dir.join("KNOWLEDGE.md")).unwrap();
+    assert!(knowledge_md.contains("[REDACTED:custom]"));
 }
 
 #[test]
@@ -909,9 +1197,10 @@ fn uninstall_preview_and_apply_remove_only_kernel_data() {
     assert!(env.project.join("README.md").is_file());
     assert!(env.project.join(".env").is_file());
 
-    // Machine-level config and registry still exist for other projects.
+    // Machine-level registry still exists for other projects. Init does not
+    // create a machine-level config file as a side effect.
     assert!(env.home.join("registry.json").is_file());
-    assert!(env.home.join("config.toml").is_file());
+    assert!(!env.home.join("config.toml").exists());
     let registry: Value =
         serde_json::from_str(&fs::read_to_string(env.home.join("registry.json")).unwrap()).unwrap();
     assert!(registry["projects"].as_array().unwrap().is_empty());
@@ -930,6 +1219,32 @@ fn purge_home_removes_machine_level_files() {
     assert!(!env.home.exists());
     assert!(!env.project.join(".kernel").exists());
     assert!(env.project.join("src/lib.rs").is_file());
+}
+
+#[test]
+fn purge_home_preserves_unrelated_files_in_custom_home() {
+    let env = TestEnv::new();
+    env.init();
+    fs::create_dir_all(&env.home).unwrap();
+    fs::write(env.home.join("user-important.txt"), "do not delete").unwrap();
+    // Also create a valid machine config which should be removed.
+    fs::write(
+        env.home.join("config.toml"),
+        "version = 1\n[redaction]\nenabled = true\nextra_patterns = []\n[plugins]\nenabled = false\ntrusted = []\n",
+    )
+    .unwrap();
+    let preview = env.json(&["--json", "uninstall", "--purge-home"]);
+    assert_eq!(preview["applied"], false);
+    assert!(env.home.join("user-important.txt").is_file());
+
+    let applied = env.json(&["--json", "uninstall", "--yes", "--purge-home"]);
+    assert_eq!(applied["home_purged"], false);
+    assert!(env.home.join("user-important.txt").is_file());
+    assert!(!env.home.join("config.toml").exists());
+    assert!(!env.home.join("registry.json").exists());
+    assert!(!env.project.join(".kernel").exists());
+    let preserved = applied["home_preserved"].to_string();
+    assert!(preserved.contains("user-important.txt"));
 }
 
 #[test]

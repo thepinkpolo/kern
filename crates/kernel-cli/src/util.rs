@@ -65,10 +65,14 @@ pub fn open_store(project: &ProjectPaths) -> Result<Store> {
 
 /// Build a redactor honouring machine configuration.
 pub fn make_redactor(global: &GlobalConfig) -> Result<Redactor> {
-    if !global.redaction.enabled {
-        return Ok(Redactor::empty());
-    }
-    Redactor::with_extra_patterns(&global.redaction.extra_patterns)
+    Redactor::from_settings(global.redaction.enabled, &global.redaction.extra_patterns)
+}
+
+/// Load machine configuration and build its redactor, propagating config errors.
+pub fn cli_redactor() -> Result<Redactor> {
+    let kernels = kernels()?;
+    let global = load_global(&kernels)?;
+    make_redactor(&global)
 }
 
 /// Print pretty JSON to stdout.
@@ -147,6 +151,15 @@ pub fn audit(
         policy_rule: policy_rule.map(str::to_string),
     })?;
     Ok(())
+}
+
+/// Process-unique suffix for temporary files and backup directories.
+pub fn unique_suffix() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    format!("{}-{nanos}", std::process::id())
 }
 
 /// Compact timestamp for backup directory names.

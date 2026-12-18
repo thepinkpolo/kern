@@ -160,6 +160,38 @@ impl Redactor {
         self.rules.is_empty()
     }
 
+    /// Build a redactor from machine-level settings.
+    ///
+    /// When redaction is disabled this returns an empty redactor. Otherwise the
+    /// built-in patterns plus `extra_patterns` are compiled and validated.
+    pub fn from_settings(enabled: bool, extra_patterns: &[String]) -> Result<Self> {
+        if !enabled {
+            return Ok(Self::empty());
+        }
+        Self::with_extra_patterns(extra_patterns)
+    }
+
+    /// Recursively redact every string value inside a JSON document (object
+    /// keys are structural and left unchanged). Used before persisting or
+    /// exporting audit details, policy decisions and task/message metadata.
+    pub fn redact_json(&self, value: &serde_json::Value) -> serde_json::Value {
+        use serde_json::Value;
+        match value {
+            Value::String(text) => Value::String(self.redact(text).text),
+            Value::Array(items) => {
+                Value::Array(items.iter().map(|item| self.redact_json(item)).collect())
+            }
+            Value::Object(map) => {
+                let mut out = serde_json::Map::with_capacity(map.len());
+                for (key, item) in map {
+                    out.insert(key.clone(), self.redact_json(item));
+                }
+                Value::Object(out)
+            }
+            other => other.clone(),
+        }
+    }
+
     /// Build a redactor with the built-in patterns followed by custom regular
     /// expressions. Custom rules are reported under the `custom` kind.
     ///
@@ -348,9 +380,18 @@ pub fn is_sensitive_path(path: &str) -> bool {
     {
         return true;
     }
-    if [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"]
-        .iter()
-        .any(|ext| file_name.ends_with(ext))
+    if [
+        ".pem",
+        ".key",
+        ".p12",
+        ".pfx",
+        ".jks",
+        ".keystore",
+        ".secret",
+        ".secrets",
+    ]
+    .iter()
+    .any(|ext| file_name.ends_with(ext))
     {
         return true;
     }
@@ -364,15 +405,27 @@ pub fn is_sensitive_path(path: &str) -> bool {
             | "credentials"
             | "credentials.json"
             | ".netrc"
+            | ".git-credentials"
+            | ".htpasswd"
+            | "auth.json"
+            | "token.json"
+            | "oauth-token.json"
+            | "kubeconfig"
+            | ".boto"
+            | ".s3cfg"
     ) {
         return true;
     }
-    if file_name == "secrets" || file_name.starts_with("secrets.") {
+    if file_name == "secrets"
+        || file_name.starts_with("secrets.")
+        || file_name.starts_with("service-account") && file_name.ends_with(".json")
+        || normalized.ends_with(".docker/config.json")
+    {
         return true;
     }
     segments
         .iter()
-        .any(|segment| *segment == "secrets" || *segment == ".ssh")
+        .any(|segment| matches!(*segment, "secrets" | ".ssh" | ".aws" | ".kube" | ".gnupg"))
 }
 
 /// Coarse classification used to decide how a path may be handled.
@@ -836,6 +889,57 @@ mod tests {
         assert!(framed.contains("日本語 ‹/untrusted> émoji 🚀"));
         assert_eq!(framed.matches("</untrusted>").count(), 1);
         assert!(framed.contains("source-ü"));
+    }
+
+    #[test]
+    fn from_settings_respects_enabled_and_custom_patterns() {
+        let disabled =
+            Redactor::from_settings(false, &["SHOULD_NOT_COMPILE[".to_string()]).unwrap();
+        assert!(disabled.is_empty());
+        assert!(!disabled.redact("password=supersecret").redacted);
+
+        let custom = Redactor::from_settings(true, &["ACME_[A-Z0-9]{8}".to_string()]).unwrap();
+        let result = custom.redact("value ACME_1234ABCD and password=supersecret");
+        assert!(result.text.contains("[REDACTED:custom]"));
+        assert!(result.text.contains("[REDACTED:credential_assignment]"));
+        assert!(Redactor::from_settings(true, &["(".to_string()]).is_err());
+    }
+
+    #[test]
+    fn redact_json_redacts_nested_values_but_keeps_keys() {
+        let redactor = Redactor::new();
+        let value = serde_json::json!({
+            "tool": "Bash",
+            "token_key": "password=supersecret",
+            "nested": { "url": "https://user:hunter2@example.test/x", "count": 3 },
+            "items": ["sk-ant-abcdefghijklmnopqrstuvwxyz123456", true]
+        });
+        let redacted = redactor.redact_json(&value);
+        let text = redacted.to_string();
+        assert!(text.contains("\"token_key\":\"password=[REDACTED:credential_assignment]\""));
+        assert!(text.contains("\"count\":3"));
+        assert!(text.contains("https://[REDACTED:url_credentials]@example.test/x"));
+        assert!(!text.contains("supersecret"));
+        assert!(!text.contains("hunter2"));
+        assert!(!text.contains("sk-ant-abcdefghijklmnopqrstuvwxyz123456"));
+    }
+
+    #[test]
+    fn sensitive_paths_include_common_credential_files() {
+        for path in [
+            ".git-credentials",
+            "config/auth.json",
+            "service-account-prod.json",
+            ".kube/config",
+            ".aws/credentials",
+            "certs/server.secret",
+            "ops/.docker/config.json",
+        ] {
+            assert!(is_sensitive_path(path), "{path} should be sensitive");
+        }
+        for path in ["src/auth.ts", "docs/service-account.md", ".env.example"] {
+            assert!(!is_sensitive_path(path), "{path} should not be sensitive");
+        }
     }
 
     #[test]
