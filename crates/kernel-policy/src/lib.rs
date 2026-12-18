@@ -558,15 +558,7 @@ fn target_variants(kind: ActionKind, target: &str) -> TargetVariants {
         ActionKind::Command => {
             let full = collapse_whitespace(target);
             push_unique(&mut variants, &full);
-            if let Some(stripped) = strip_leading_sudo(&full) {
-                push_unique(&mut variants, stripped);
-            }
-            for segment in command_segments(target) {
-                push_unique(&mut variants, &segment);
-                if let Some(stripped) = strip_leading_sudo(&segment) {
-                    push_unique(&mut variants, stripped);
-                }
-            }
+            collect_command_variants(target, 0, &mut variants);
             full
         }
         ActionKind::DependencyAdd => {
@@ -588,55 +580,482 @@ fn collapse_whitespace(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Return the command with a single leading `sudo ` removed, when present.
-fn strip_leading_sudo(command: &str) -> Option<&str> {
-    command
-        .strip_prefix("sudo ")
-        .map(str::trim_start)
-        .filter(|rest| !rest.is_empty())
+const MAX_COMMAND_DEPTH: usize = 3;
+
+fn executable_basename(token: &str) -> String {
+    let normalized = token.replace('\\', "/");
+    let base = normalized.rsplit('/').next().unwrap_or(&normalized);
+    let lower = base.to_ascii_lowercase();
+    lower.strip_suffix(".exe").unwrap_or(&lower).to_string()
 }
 
-/// Split a raw command line into normalized segments separated by `&&`, `||`,
-/// `;`, `|` or newlines. Single `&` is not treated as a separator.
-fn command_segments(raw: &str) -> Vec<String> {
-    let mut segments = Vec::new();
+fn is_env_assignment(token: &str) -> bool {
+    let Some((name, _)) = token.split_once('=') else {
+        return false;
+    };
+    !name.is_empty()
+        && name.chars().enumerate().all(|(index, ch)| {
+            if index == 0 {
+                ch.is_ascii_alphabetic() || ch == '_'
+            } else {
+                ch.is_ascii_alphanumeric() || ch == '_'
+            }
+        })
+}
+
+/// Collects normalized command variants used only for deterministic glob
+/// matching; never executed. The goal is to defeat trivial evasions (wrappers,
+/// absolute binary paths, quoting, shell `-c`, command substitutions and
+/// `git` global options) without pretending to be a full shell parser.
+fn collect_command_variants(raw: &str, depth: usize, out: &mut Vec<String>) {
+    if depth > MAX_COMMAND_DEPTH {
+        return;
+    }
+    let collapsed = collapse_whitespace(raw);
+    if collapsed.is_empty() {
+        return;
+    }
+    push_unique(out, &collapsed);
+
+    for inner in extract_nested_commands(raw) {
+        collect_command_variants(&inner, depth + 1, out);
+    }
+
+    for segment in split_shell_segments(raw) {
+        push_unique(out, &segment);
+        let tokens = shell_tokens(&segment);
+        if tokens.is_empty() {
+            continue;
+        }
+        let mut current = tokens.clone();
+        loop {
+            push_unique(out, &current.join(" "));
+            push_command_shape_variants(&current, out);
+            if let Some(inner) = shell_wrapped_inner(&current) {
+                collect_command_variants(&inner, depth + 1, out);
+            }
+            let next = strip_one_wrapper(&current);
+            match next {
+                Some(next) if next != current => current = next,
+                _ => break,
+            }
+        }
+    }
+}
+
+/// Split a raw command line into quote-aware segments on `&&`, `||`, `;`,
+/// `|`, background `&` and newlines. Separators inside quotes are preserved.
+fn split_shell_segments(raw: &str) -> Vec<String> {
+    let mut segments: Vec<String> = Vec::new();
     let mut current = String::new();
     let mut chars = raw.chars().peekable();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
     while let Some(ch) = chars.next() {
-        let is_separator = match ch {
+        if escaped {
+            current.push(ch);
+            escaped = false;
+            continue;
+        }
+        if quote == Some('\'') {
+            current.push(ch);
+            if ch == '\'' {
+                quote = None;
+            }
+            continue;
+        }
+        if ch == '\\' && quote != Some('\'') {
+            current.push(ch);
+            escaped = true;
+            continue;
+        }
+        if let Some(active) = quote {
+            current.push(ch);
+            if ch == active {
+                quote = None;
+            }
+            continue;
+        }
+        if ch == '\'' || ch == '"' {
+            quote = Some(ch);
+            current.push(ch);
+            continue;
+        }
+        let mut separator = false;
+        match ch {
             '&' => {
                 if chars.peek() == Some(&'&') {
                     chars.next();
-                    true
+                    separator = true;
+                } else if chars.peek().is_some_and(|next| next.is_ascii_digit())
+                    && current.trim_end().ends_with('>')
+                {
+                    // `2>&1` style redirection, not a command separator.
+                    separator = false;
                 } else {
-                    false
+                    separator = true;
                 }
             }
             '|' => {
                 if chars.peek() == Some(&'|') {
                     chars.next();
                 }
-                true
+                separator = true;
             }
-            ';' | '\n' | '\r' => true,
-            _ => false,
-        };
-        if is_separator {
+            ';' | '\n' | '\r' => separator = true,
+            _ => {}
+        }
+        if separator {
+            let cleaned = collapse_whitespace(&current);
+            if !cleaned.is_empty() {
+                segments.push(cleaned);
+            }
+            current.clear();
+        } else {
+            current.push(ch);
+        }
+    }
+    let cleaned = collapse_whitespace(&current);
+    if !cleaned.is_empty() {
+        segments.push(cleaned);
+    }
+    segments
+}
+
+/// Extract `$(...)` and backtick command substitutions as separate commands.
+fn extract_nested_commands(raw: &str) -> Vec<String> {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut inner = Vec::new();
+    let mut index = 0usize;
+    while index < chars.len() {
+        if chars[index] == '$' && index + 1 < chars.len() && chars[index + 1] == '(' {
+            let mut depth = 0usize;
+            let mut quote: Option<char> = None;
+            let mut end = None;
+            let mut j = index + 1;
+            while j < chars.len() {
+                let c = chars[j];
+                if let Some(q) = quote {
+                    if c == q {
+                        quote = None;
+                    }
+                } else if c == '\'' || c == '"' {
+                    quote = Some(c);
+                } else if c == '(' {
+                    depth += 1;
+                } else if c == ')' {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        end = Some(j);
+                        break;
+                    }
+                }
+                j += 1;
+            }
+            if let Some(end) = end {
+                let content: String = chars[index + 2..end].iter().collect();
+                if !content.trim().is_empty() {
+                    inner.push(content);
+                }
+                index = end + 1;
+                continue;
+            }
+        } else if chars[index] == '`' {
+            if let Some(end) = chars[index + 1..].iter().position(|c| *c == '`') {
+                let content: String = chars[index + 1..index + 1 + end].iter().collect();
+                if !content.trim().is_empty() {
+                    inner.push(content);
+                }
+                index = index + 1 + end + 1;
+                continue;
+            }
+        }
+        index += 1;
+    }
+    inner
+}
+
+/// Shell-like tokenization with quote and backslash handling. Operators have
+/// already been split out by [`split_shell_segments`].
+fn shell_tokens(segment: &str) -> Vec<String> {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for ch in segment.chars() {
+        if escaped {
+            current.push(ch);
+            escaped = false;
+            continue;
+        }
+        if quote == Some('\'') {
+            if ch == '\'' {
+                quote = None;
+            } else {
+                current.push(ch);
+            }
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if let Some(active) = quote {
+            if ch == active {
+                quote = None;
+            } else {
+                current.push(ch);
+            }
+            continue;
+        }
+        if ch == '\'' || ch == '"' {
+            quote = Some(ch);
+            continue;
+        }
+        if ch.is_whitespace() {
             if !current.is_empty() {
-                segments.push(std::mem::take(&mut current));
+                tokens.push(std::mem::take(&mut current));
             }
         } else {
             current.push(ch);
         }
     }
     if !current.is_empty() {
-        segments.push(current);
+        tokens.push(current);
     }
-    segments
-        .into_iter()
-        .map(|segment| collapse_whitespace(&segment))
-        .filter(|segment| !segment.is_empty())
-        .collect()
+    tokens
+}
+
+fn git_subcommand_tokens(tokens: &[String]) -> Option<Vec<String>> {
+    if tokens.first().map(|t| executable_basename(t)) != Some("git".to_string()) {
+        return None;
+    }
+    let mut index = 1usize;
+    while index < tokens.len() {
+        let token = &tokens[index];
+        if !token.starts_with('-') {
+            break;
+        }
+        let takes_value = matches!(
+            token.as_str(),
+            "-C" | "-c"
+                | "--git-dir"
+                | "--work-tree"
+                | "--namespace"
+                | "--config-env"
+                | "--super-prefix"
+                | "--exec-path"
+        );
+        index += 1;
+        if takes_value && index < tokens.len() {
+            index += 1;
+        }
+    }
+    if index >= tokens.len() {
+        return None;
+    }
+    let mut normalized = vec!["git".to_string()];
+    normalized.extend(tokens[index..].iter().cloned());
+    Some(normalized)
+}
+
+fn rm_target_is_root_like(target: &str) -> bool {
+    let trimmed = target.trim().trim_end_matches('*');
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(trimmed, "/" | "//" | "/." | "/..") {
+        return true;
+    }
+    if lower.starts_with("~/") {
+        return false;
+    }
+    let bytes = lower.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && {
+        let rest = &lower[2..];
+        rest.is_empty() || rest == "/" || rest == "\\"
+    }
+}
+
+fn canonical_rm_variant(tokens: &[String]) -> Option<String> {
+    if tokens.first().map(|t| executable_basename(t)) != Some("rm".to_string()) {
+        return None;
+    }
+    let mut recursive = false;
+    let mut force = false;
+    let mut targets: Vec<&str> = Vec::new();
+    let mut end_of_options = false;
+    for token in &tokens[1..] {
+        if !end_of_options && token == "--" {
+            end_of_options = true;
+            continue;
+        }
+        if !end_of_options && token.starts_with("--") {
+            match token.as_str() {
+                "--recursive" => recursive = true,
+                "--force" => force = true,
+                _ => {}
+            }
+        } else if !end_of_options && token.starts_with('-') && token.len() > 1 {
+            for flag in token[1..].chars() {
+                match flag {
+                    'r' | 'R' => recursive = true,
+                    'f' => force = true,
+                    _ => {}
+                }
+            }
+        } else {
+            targets.push(token);
+        }
+    }
+    if !(recursive && force) {
+        return None;
+    }
+    let root = targets.iter().any(|target| rm_target_is_root_like(target));
+    let home = targets.iter().any(|target| {
+        let t = target.trim();
+        matches!(t, "~" | "~/*" | "~/" | "$HOME" | "${HOME}" | "$HOME/*")
+    });
+    if root {
+        Some("rm -rf /".to_string())
+    } else if home {
+        Some("rm -rf ~".to_string())
+    } else {
+        None
+    }
+}
+
+fn push_command_shape_variants(tokens: &[String], out: &mut Vec<String>) {
+    push_unique(out, &tokens.join(" "));
+    let mut basename_tokens = tokens.to_vec();
+    basename_tokens[0] = executable_basename(&tokens[0]);
+    push_unique(out, &basename_tokens.join(" "));
+    if let Some(git) = git_subcommand_tokens(&basename_tokens) {
+        push_unique(out, &git.join(" "));
+    }
+    if let Some(rm) = canonical_rm_variant(&basename_tokens) {
+        push_unique(out, &rm);
+    }
+}
+
+/// Remove one leading wrapper (`sudo`, `env`, `timeout`, `xargs`, ...) and
+/// environment assignments. Returns a new token list when something changed.
+fn strip_one_wrapper(tokens: &[String]) -> Option<Vec<String>> {
+    let mut index = 0usize;
+    while index < tokens.len() && is_env_assignment(&tokens[index]) {
+        index += 1;
+    }
+    if index >= tokens.len() {
+        return None;
+    }
+    let wrapper = executable_basename(&tokens[index]);
+    let takes_arg_options: &[&str] = match wrapper.as_str() {
+        "sudo" | "doas" => &["-u", "-g", "-h", "-p", "-C", "-T", "-r", "-t", "-U"],
+        "env" => &["-u", "-C", "-S"],
+        "nice" => &["-n"],
+        "ionice" => &["-c", "-n", "-p"],
+        "stdbuf" => &["-i", "-o", "-e"],
+        "timeout" => &["-s", "-k", "--signal", "--kill-after"],
+        "xargs" => &["-I", "-n", "-L", "-P", "-d", "-s", "-E", "-a"],
+        "time" | "nohup" | "exec" | "command" | "builtin" => &[],
+        _ => return None,
+    };
+    let mut next = index + 1;
+    while next < tokens.len() {
+        let token = &tokens[next];
+        if is_env_assignment(token) {
+            next += 1;
+            continue;
+        }
+        if token == "--" {
+            next += 1;
+            break;
+        }
+        if token.starts_with('-') && token != "-" {
+            let option_name = token.split('=').next().unwrap_or(token);
+            next += 1;
+            if takes_arg_options.contains(&option_name)
+                && !token.contains('=')
+                && next < tokens.len()
+            {
+                next += 1;
+            }
+            continue;
+        }
+        break;
+    }
+    // `timeout` and `nice`/`xargs` style wrappers consume positional arguments.
+    match wrapper.as_str() {
+        "timeout" => {
+            if next < tokens.len() {
+                next += 1;
+            }
+        }
+        "nice" => {
+            if next < tokens.len() && tokens[next].starts_with('-') {
+                next += 1;
+            }
+        }
+        "xargs" => {
+            // After options, the next token is the executable itself; keep it.
+        }
+        _ => {}
+    }
+    if next >= tokens.len() {
+        return None;
+    }
+    Some(tokens[next..].to_vec())
+}
+
+/// Extract the inner command string from `sh -c "..."`, `cmd /c ...`,
+/// `powershell -Command ...` and `eval ...`.
+fn shell_wrapped_inner(tokens: &[String]) -> Option<String> {
+    let first = executable_basename(tokens.first()?);
+    if matches!(
+        first.as_str(),
+        "sh" | "bash" | "zsh" | "dash" | "ksh" | "ash" | "fish"
+    ) {
+        for (index, token) in tokens.iter().enumerate().skip(1) {
+            if token == "-c" || token == "--command" {
+                return tokens.get(index + 1).cloned();
+            }
+            if token.starts_with('-')
+                && !token.starts_with("--")
+                && token.len() > 1
+                && token[1..].contains('c')
+            {
+                return tokens.get(index + 1).cloned();
+            }
+        }
+        return None;
+    }
+    if first == "cmd" {
+        for (index, token) in tokens.iter().enumerate().skip(1) {
+            if token.eq_ignore_ascii_case("/c") || token.eq_ignore_ascii_case("/k") {
+                let rest = tokens[index + 1..].join(" ");
+                if !rest.trim().is_empty() {
+                    return Some(rest);
+                }
+            }
+        }
+        return None;
+    }
+    if first == "powershell" || first == "pwsh" {
+        for (index, token) in tokens.iter().enumerate().skip(1) {
+            if token.eq_ignore_ascii_case("-command")
+                || token.eq_ignore_ascii_case("-c")
+                || token.eq_ignore_ascii_case("/command")
+            {
+                return tokens.get(index + 1).cloned();
+            }
+        }
+        return None;
+    }
+    if first == "eval" {
+        let rest = tokens[1..].join(" ");
+        if !rest.trim().is_empty() {
+            return Some(rest);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -759,6 +1178,76 @@ mod tests {
 
         let deploy = evaluate(&engine, ActionKind::Command, "deploy staging");
         assert_eq!(deploy.effect, Effect::RequireApproval);
+    }
+
+    #[test]
+    fn command_evasions_through_wrappers_paths_options_and_substitutions_are_detected() {
+        let engine = PolicyEngine::new(&PolicySection::default()).unwrap();
+
+        for command in [
+            "/bin/rm -rf /",
+            "rm -rf --no-preserve-root /",
+            "rm -r -f /",
+            "rm --recursive --force /",
+            "sudo sh -c \"rm -rf /\"",
+            "bash -lc 'rm -rf /'",
+            "sh -c 'rm -rf ~'",
+            "sleep 1 & rm -rf /",
+            "echo $(rm -rf /)",
+            "echo `rm -rf /`",
+            "\"rm\" -rf /",
+            "r\\m -rf /",
+            "env FOO=1 rm -rf /",
+            "command rm -rf /",
+            "timeout 5 rm -rf /",
+            "xargs rm -rf /",
+            "echo hi 2>&1\nrm -rf /",
+            "rm -rf C:\\",
+            "eval \"rm -rf /\"",
+        ] {
+            let decision = evaluate(&engine, ActionKind::Command, command);
+            assert_eq!(
+                decision.effect,
+                Effect::Deny,
+                "expected deny for `{command}`, got {:?}",
+                decision.effect
+            );
+        }
+
+        for command in [
+            "git -C . push origin main",
+            "git -c user.name=x push origin main",
+            "git --no-pager push origin main",
+            "/usr/bin/git push origin main",
+            "bash -c \"git push origin main\"",
+            "sudo env FOO=1 deploy production",
+            "echo ok && git -C repo push origin main",
+            "pwsh -Command \"git push origin main\"",
+        ] {
+            let decision = evaluate(&engine, ActionKind::Command, command);
+            assert_eq!(
+                decision.effect,
+                Effect::RequireApproval,
+                "expected approval for `{command}`, got {:?}",
+                decision.effect
+            );
+        }
+
+        // Quoted separators and harmless commands stay allowed.
+        for command in [
+            "echo \"rm -rf / && git push\"",
+            "git status",
+            "rm -rf ./build",
+            "ls -la",
+        ] {
+            let decision = evaluate(&engine, ActionKind::Command, command);
+            assert_eq!(
+                decision.effect,
+                Effect::Allow,
+                "expected allow for `{command}`, got {:?}",
+                decision.effect
+            );
+        }
     }
 
     #[test]
@@ -1106,20 +1595,28 @@ mod tests {
     #[test]
     fn segment_splitter_handles_separators() {
         assert_eq!(
-            command_segments(" a && b || c ; d | e \n f "),
+            split_shell_segments(" a && b || c ; d | e \n f "),
             vec!["a", "b", "c", "d", "e", "f"]
         );
         assert_eq!(
-            command_segments("sleep 1 & echo done"),
-            vec!["sleep 1 & echo done"]
+            split_shell_segments("sleep 1 & echo done"),
+            vec!["sleep 1", "echo done"]
         );
-        assert_eq!(command_segments("   "), Vec::<String>::new());
+        assert_eq!(split_shell_segments("echo hi 2>&1"), vec!["echo hi 2>&1"]);
+        assert_eq!(
+            split_shell_segments("echo \"a && b\""),
+            vec!["echo \"a && b\""]
+        );
+        assert_eq!(split_shell_segments("   "), Vec::<String>::new());
         assert_eq!(
             collapse_whitespace("  git \t push \n origin  "),
             "git push origin"
         );
-        assert_eq!(strip_leading_sudo("sudo rm -rf /"), Some("rm -rf /"));
-        assert_eq!(strip_leading_sudo("rm -rf /"), None);
-        assert_eq!(strip_leading_sudo("sudo "), None);
+        assert_eq!(
+            strip_one_wrapper(&shell_tokens("sudo rm -rf /")),
+            Some(vec!["rm".to_string(), "-rf".to_string(), "/".to_string()])
+        );
+        assert_eq!(strip_one_wrapper(&shell_tokens("rm -rf /")), None);
+        assert_eq!(strip_one_wrapper(&shell_tokens("sudo ")), None);
     }
 }

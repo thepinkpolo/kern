@@ -220,26 +220,12 @@ fn project_config_candidates(adapter_id: &str) -> &'static [(&'static str, &'sta
     }
 }
 
-/// All project-relative files that may contain a KERNEL hook command.
-fn hook_scan_candidates() -> &'static [&'static str] {
-    &[
-        ".claude/settings.json",
-        ".claude/settings.local.json",
-        ".codex/hooks.json",
-        ".codex/config.toml",
-        ".gemini/settings.json",
-        "opencode.json",
-        "opencode.jsonc",
-        ".cursor/hooks.json",
-        ".devin/hooks.v1.json",
-        ".windsurf/hooks.json",
-        ".github/copilot/settings.json",
-        ".github/copilot/settings.local.json",
-        ".agents/hooks.json",
-        "kilo.json",
-        "kilo.jsonc",
-        ".github/hooks",
-    ]
+/// Project-relative Claude Code settings files that can carry a blocking
+/// `PreToolUse` hook. Only the Claude Code hook adapter is implemented and
+/// documented as blocking in Phase 1, so other harness config files are never
+/// counted as enforcement evidence.
+fn claude_code_settings_candidates() -> &'static [&'static str] {
+    &[".claude/settings.json", ".claude/settings.local.json"]
 }
 
 #[derive(Debug, Clone)]
@@ -517,34 +503,66 @@ fn kernel_mcp_configured(files: &[PathBuf]) -> bool {
     false
 }
 
-/// Detect a KERNEL hook command anywhere in project hook configs.
-fn kernel_hook_configured(project_root: &Path) -> bool {
-    for rel in hook_scan_candidates() {
-        let full = project_root.join(rel);
-        if full.is_dir() {
-            if let Ok(entries) = fs::read_dir(&full) {
-                for entry in entries.filter_map(|e| e.ok()) {
-                    let path = entry.path();
-                    if path.is_file() && file_mentions_kernel_hook(&path) {
-                        return true;
-                    }
-                }
+/// Whether a hook command invokes the Kern Claude Code hook binary, e.g.
+/// `kern hook claude-code` or `/path/to/kern.exe hook claude-code`.
+fn command_invokes_kern_hook(command: &str) -> bool {
+    let tokens: Vec<String> = command
+        .split_whitespace()
+        .map(|token| token.trim_matches(|ch| ch == '"' || ch == '\'').to_string())
+        .filter(|token| !token.is_empty())
+        .collect();
+    for index in 1..tokens.len() {
+        if tokens[index] == "hook"
+            && tokens.get(index + 1).map(String::as_str) == Some("claude-code")
+        {
+            let exe = tokens[index - 1].replace('\\', "/");
+            let base = exe.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
+            let base = base.strip_suffix(".exe").unwrap_or(&base);
+            if base == "kernel" {
+                return true;
             }
-        } else if full.is_file() && file_mentions_kernel_hook(&full) {
-            return true;
         }
     }
     false
 }
 
-fn file_mentions_kernel_hook(path: &Path) -> bool {
-    let Ok(text) = fs::read_to_string(path) else {
-        return false;
-    };
-    let lower = text.to_ascii_lowercase();
-    lower.contains("hook claude-code")
-        || lower.contains("kernel hook")
-        || (lower.contains("kernel") && lower.contains("hook claude-code"))
+/// Structured detection: a valid Claude Code settings JSON with a `PreToolUse`
+/// hook handler whose command invokes `kern hook claude-code`. Passing
+/// substrings in unrelated config files does not count as enforcement.
+fn kernel_hook_configured(project_root: &Path) -> Option<String> {
+    for rel in claude_code_settings_candidates() {
+        let path = project_root.join(rel);
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        let Some(groups) = value
+            .get("hooks")
+            .and_then(|hooks| hooks.get("PreToolUse"))
+            .and_then(|groups| groups.as_array())
+        else {
+            continue;
+        };
+        for group in groups {
+            let Some(handlers) = group.get("hooks").and_then(|hooks| hooks.as_array()) else {
+                continue;
+            };
+            for handler in handlers {
+                let handler_type = handler.get("type").and_then(|t| t.as_str());
+                if handler_type.is_some_and(|kind| kind != "command") {
+                    continue;
+                }
+                if let Some(command) = handler.get("command").and_then(|c| c.as_str()) {
+                    if command_invokes_kern_hook(command) {
+                        return Some(format!("{rel}: {command}"));
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 fn policy_has_rules(config: &ProjectConfig) -> bool {
@@ -769,7 +787,8 @@ pub fn run_doctor_with_env(
             };
 
             // Hook detection and policy enforcement expectations
-            let kernel_hook_detected = kernel_hook_configured(&project.root);
+            let detected_hook = kernel_hook_configured(&project.root);
+            let kernel_hook_detected = detected_hook.is_some();
             report.kernel_hook_configured = kernel_hook_detected;
             let has_policies = policy_has_rules(&config);
             if !has_policies {
@@ -781,8 +800,11 @@ pub fn run_doctor_with_env(
                     "policy_hook_detected",
                     "policy",
                     Severity::Ok,
-                    "KERNEL hook configuration detected",
-                    "A project hook configuration appears to invoke a KERNEL hook. Policies can be enforced only for events and harnesses that document blocking support.",
+                    "Kern PreToolUse hook configuration detected",
+                    format!(
+                        "Claude Code PreToolUse hook detected ({}). Policies can be enforced by that adapter for tool events it receives; other harnesses are still advisory.",
+                        detected_hook.as_deref().unwrap_or("hook configured")
+                    ),
                     None,
                 );
             } else {
@@ -1781,6 +1803,56 @@ mod tests {
             report.project.as_ref().unwrap().policy_enforcement,
             PolicyEnforcement::HookConfigured
         );
+    }
+
+    #[test]
+    fn enforcement_detection_requires_structured_claude_pretooluse_hook() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (project, kernels) = init_project(&tmp.path().join("proj"), &tmp.path().join("home"));
+        // Substring in an unrelated config file is not enforcement evidence.
+        fs::create_dir_all(project.root.join(".cursor")).unwrap();
+        fs::write(
+            project.root.join(".cursor/hooks.json"),
+            r#"{"version":1,"hooks":{"preToolUse":[{"command":"kernel hook claude-code"}]}}"#,
+        )
+        .unwrap();
+        let report =
+            run_doctor_with_env(Some(&project), &kernels, &env_with_path(None, tmp.path()));
+        assert!(find(&report, "policy_advisory").is_some());
+        assert!(!report.project.as_ref().unwrap().kernel_hook_configured);
+
+        // A Claude settings file with only SessionStart is not blocking tool enforcement.
+        fs::create_dir_all(project.root.join(".claude")).unwrap();
+        fs::write(
+            project.root.join(".claude/settings.json"),
+            r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"kernel hook claude-code"}]}]}}"#,
+        )
+        .unwrap();
+        let report =
+            run_doctor_with_env(Some(&project), &kernels, &env_with_path(None, tmp.path()));
+        assert!(find(&report, "policy_advisory").is_some());
+
+        // Non-command handler types are ignored.
+        fs::write(
+            project.root.join(".claude/settings.json"),
+            r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"prompt","command":"kernel hook claude-code"}]}]}}"#,
+        )
+        .unwrap();
+        let report =
+            run_doctor_with_env(Some(&project), &kernels, &env_with_path(None, tmp.path()));
+        assert!(find(&report, "policy_advisory").is_some());
+
+        // Proper structured PreToolUse command handler counts.
+        fs::write(
+            project.root.join(".claude/settings.json"),
+            r#"{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"/usr/local/bin/kernel.exe hook claude-code"}]}]}}"#,
+        )
+        .unwrap();
+        let report =
+            run_doctor_with_env(Some(&project), &kernels, &env_with_path(None, tmp.path()));
+        assert!(find(&report, "policy_hook_detected").is_some());
+        assert!(!find(&report, "policy_advisory").is_some());
+        assert!(report.project.as_ref().unwrap().kernel_hook_configured);
     }
 
     #[test]

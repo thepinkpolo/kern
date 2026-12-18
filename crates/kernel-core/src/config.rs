@@ -87,9 +87,14 @@ impl GlobalConfig {
 
     pub fn validate(&self) -> Result<()> {
         for pattern in &self.redaction.extra_patterns {
-            regex::Regex::new(pattern).map_err(|err| {
+            let regex = regex::Regex::new(pattern).map_err(|err| {
                 KernelError::Config(format!("invalid redaction pattern `{pattern}`: {err}"))
             })?;
+            if regex.is_match("") {
+                return Err(KernelError::Config(format!(
+                    "redaction pattern `{pattern}` must not match empty text"
+                )));
+            }
         }
         Ok(())
     }
@@ -238,7 +243,9 @@ impl Default for PolicySection {
                 "**/*.pem".into(),
                 "**/*.key".into(),
                 ".git/**".into(),
+                "**/.git/**".into(),
                 ".kernel/state/**".into(),
+                "**/.kernel/state/**".into(),
             ],
             restricted_commands: vec![
                 "rm -rf /".into(),
@@ -345,9 +352,12 @@ impl ProjectConfig {
             .chain(self.policy.restricted_dependencies.iter())
             .chain(self.indexing.exclude.iter())
         {
-            globset::Glob::new(pattern).map_err(|err| {
-                KernelError::Config(format!("invalid glob pattern `{pattern}`: {err}"))
-            })?;
+            globset::GlobBuilder::new(pattern)
+                .backslash_escape(false)
+                .build()
+                .map_err(|err| {
+                    KernelError::Config(format!("invalid glob pattern `{pattern}`: {err}"))
+                })?;
         }
         let mut seen_ids = std::collections::BTreeSet::new();
         for rule in &self.policy.rules {
@@ -362,27 +372,30 @@ impl ProjectConfig {
                     rule.id
                 )));
             }
-            let effect = rule.effect.to_ascii_lowercase();
+            let effect = rule.effect.trim().to_ascii_lowercase().replace('-', "_");
             if !matches!(
                 effect.as_str(),
-                "deny" | "require_approval" | "allow" | "audit"
+                "deny" | "require_approval" | "requireapproval" | "approval" | "allow" | "audit"
             ) {
                 return Err(KernelError::Config(format!(
                     "policy rule `{}` has invalid effect `{}`",
                     rule.id, rule.effect
                 )));
             }
-            if rule.action != "*" {
+            if rule.action.trim() != "*" {
                 crate::action::parse_action_kind(&rule.action)?;
             }
-            if !rule.target.is_empty() {
-                // Targets may be globs or regexes; both must compile.
-                globset::Glob::new(&rule.target).map_err(|err| {
-                    KernelError::Config(format!(
-                        "policy rule `{}` has invalid target `{}`: {err}",
-                        rule.id, rule.target
-                    ))
-                })?;
+            if !rule.target.is_empty() && rule.target != "*" {
+                globset::GlobBuilder::new(&rule.target)
+                    .backslash_escape(false)
+                    .literal_separator(false)
+                    .build()
+                    .map_err(|err| {
+                        KernelError::Config(format!(
+                            "policy rule `{}` has invalid target `{}`: {err}",
+                            rule.id, rule.target
+                        ))
+                    })?;
             }
         }
         Ok(())
