@@ -1,4 +1,4 @@
-//! Deterministic policy engine for KERNEL.
+//! Deterministic policy engine for Kern.
 //!
 //! The engine evaluates an [`Action`] (a file write, a shell command, a
 //! dependency addition, a deploy or a network call) against a
@@ -14,7 +14,7 @@
 //!   `allow`; rules with the `audit` effect never change the outcome and only
 //!   set [`PolicyDecision::audit_only`] when nothing else matched.
 //! * Policies are **advisory** unless a blocking-capable adapter enforces the
-//!   decision. KERNEL can always tell the developer what it decided, but an
+//!   decision. Kern can always tell the developer what it decided, but an
 //!   adapter that does not consult the engine is outside its control.
 
 use std::fmt;
@@ -23,9 +23,9 @@ use std::str::FromStr;
 use globset::{GlobBuilder, GlobMatcher};
 use serde::{Deserialize, Serialize};
 
-use kernel_core::action::{normalize_rel_path, parse_action_kind, ActionKind};
-use kernel_core::config::{PolicyRule, PolicySection};
-use kernel_core::error::{KernelError, Result};
+use kern_core::action::{normalize_rel_path, parse_action_kind, ActionKind};
+use kern_core::config::{PolicyRule, PolicySection};
+use kern_core::error::{KernError, Result};
 
 /// Wildcard rule-id labels for the built-in pattern lists.
 pub const RULE_PROTECTED_PATHS: &str = "protected_paths";
@@ -125,7 +125,7 @@ impl fmt::Display for RuleEffect {
 }
 
 impl FromStr for RuleEffect {
-    type Err = KernelError;
+    type Err = KernError;
 
     fn from_str(value: &str) -> Result<Self> {
         let normalized = value.trim().to_ascii_lowercase().replace(['-', ' '], "_");
@@ -134,7 +134,7 @@ impl FromStr for RuleEffect {
             "deny" => Ok(RuleEffect::Deny),
             "require_approval" | "approval" | "requireapproval" => Ok(RuleEffect::RequireApproval),
             "audit" => Ok(RuleEffect::Audit),
-            other => Err(KernelError::InvalidInput(format!(
+            other => Err(KernError::InvalidInput(format!(
                 "unknown policy rule effect `{other}`"
             ))),
         }
@@ -165,7 +165,7 @@ pub struct PolicyDecision {
 }
 
 /// Human-readable description of one configured rule, used by
-/// `kernel policies list`.
+/// `kern policies list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PolicyRuleSummary {
     pub rule_id: String,
@@ -217,7 +217,7 @@ fn build_matcher(pattern: &str, literal_separator: bool) -> Result<GlobMatcher> 
         .backslash_escape(false)
         .build()
         .map(|glob| glob.compile_matcher())
-        .map_err(|err| KernelError::Config(format!("invalid policy glob `{pattern}`: {err}")))
+        .map_err(|err| KernError::Config(format!("invalid policy glob `{pattern}`: {err}")))
 }
 
 fn compile_patterns(patterns: &[String], field: &str) -> Result<Vec<Pattern>> {
@@ -225,8 +225,8 @@ fn compile_patterns(patterns: &[String], field: &str) -> Result<Vec<Pattern>> {
         .iter()
         .map(|pattern| {
             Pattern::compile(pattern).map_err(|err| match err {
-                KernelError::Config(message) => {
-                    KernelError::Config(format!("policy.{field}: {message}"))
+                KernError::Config(message) => {
+                    KernError::Config(format!("policy.{field}: {message}"))
                 }
                 other => other,
             })
@@ -258,7 +258,7 @@ pub struct PolicyEngine {
 
 impl PolicyEngine {
     /// Compile a policy section. Invalid globs, effects, actions or targets are
-    /// rejected with [`KernelError::Config`].
+    /// rejected with [`KernError::Config`].
     pub fn new(section: &PolicySection) -> Result<Self> {
         let protected_paths = compile_patterns(&section.protected_paths, RULE_PROTECTED_PATHS)?;
         let restricted_commands =
@@ -466,18 +466,16 @@ impl PolicyEngine {
 
 fn compile_rule(rule: &PolicyRule) -> Result<CompiledRule> {
     if rule.id.trim().is_empty() {
-        return Err(KernelError::Config(
-            "policy rule id must not be empty".into(),
-        ));
+        return Err(KernError::Config("policy rule id must not be empty".into()));
     }
     let effect = rule.effect.parse::<RuleEffect>().map_err(|_| {
-        KernelError::Config(format!(
+        KernError::Config(format!(
             "policy rule `{}` has invalid effect `{}`",
             rule.id, rule.effect
         ))
     })?;
     let action = parse_action_kind(&rule.action).map_err(|err| {
-        KernelError::Config(format!(
+        KernError::Config(format!(
             "policy rule `{}` has invalid action `{}`: {err}",
             rule.id, rule.action
         ))
@@ -487,7 +485,7 @@ fn compile_rule(rule: &PolicyRule) -> Result<CompiledRule> {
         (None, "*".to_string())
     } else {
         let pattern = Pattern::compile(trimmed_target).map_err(|err| match err {
-            KernelError::Config(message) => KernelError::Config(format!(
+            KernError::Config(message) => KernError::Config(format!(
                 "policy rule `{}` has invalid target `{}`: {message}",
                 rule.id, rule.target
             )),
@@ -1061,7 +1059,7 @@ fn shell_wrapped_inner(tokens: &[String]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernel_core::config::PolicyRule;
+    use kern_core::config::PolicyRule;
 
     fn policy_with(
         protected: &[&str],
@@ -1470,31 +1468,31 @@ mod tests {
         section.protected_paths.push("[".into());
         assert!(matches!(
             PolicyEngine::new(&section),
-            Err(KernelError::Config(_))
+            Err(KernError::Config(_))
         ));
 
         let bad_target = vec![PolicyRule::new("bad", "d", "command", "[", "deny")];
         assert!(matches!(
             PolicyEngine::new(&policy_with(&[], &[], &[], &[], bad_target)),
-            Err(KernelError::Config(_))
+            Err(KernError::Config(_))
         ));
 
         let bad_effect = vec![PolicyRule::new("bad", "d", "command", "*", "maybe")];
         assert!(matches!(
             PolicyEngine::new(&policy_with(&[], &[], &[], &[], bad_effect)),
-            Err(KernelError::Config(_))
+            Err(KernError::Config(_))
         ));
 
         let bad_action = vec![PolicyRule::new("bad", "d", "teleport", "*", "deny")];
         assert!(matches!(
             PolicyEngine::new(&policy_with(&[], &[], &[], &[], bad_action)),
-            Err(KernelError::Config(_))
+            Err(KernError::Config(_))
         ));
 
         let bad_command_glob = policy_with(&[], &["[bad"], &[], &[], vec![]);
         assert!(matches!(
             PolicyEngine::new(&bad_command_glob),
-            Err(KernelError::Config(_))
+            Err(KernError::Config(_))
         ));
     }
 

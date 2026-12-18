@@ -10,8 +10,8 @@ body:
   - type: input
     id: version
     attributes:
-      label: KERNEL version / commit
-      placeholder: output of `kernel --version` and commit SHA
+      label: Kern version / commit
+      placeholder: output of `kern --version` and commit SHA
     validations:
       required: true
   - type: input
@@ -43,6 +43,6 @@ body:
     id: actual
     attributes:
       label: Actual behaviour / output
-      description: Include `kernel --json doctor` output when relevant (redact paths/secrets).
+      description: Include `kern --json doctor` output when relevant (redact paths/secrets).
     validations:
       required: true

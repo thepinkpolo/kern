@@ -2,11 +2,11 @@ use std::collections::HashSet;
 
 use rusqlite::{params, OptionalExtension, Row};
 
-use kernel_core::ids::{new_id, now_rfc3339, timestamp_after_seconds};
-use kernel_core::models::{
+use kern_core::ids::{new_id, now_rfc3339, timestamp_after_seconds};
+use kern_core::models::{
     Lock, LockMode, Message, MessageKind, NewTask, Task, TaskPriority, TaskStatus,
 };
-use kernel_core::{KernelError, Result};
+use kern_core::{KernError, Result};
 
 use crate::{map_sqlite, parse_enum, parse_string_vec, Store};
 
@@ -85,7 +85,7 @@ impl Store {
     pub fn create_task(&mut self, input: &NewTask) -> Result<Task> {
         let title = input.title.trim();
         if title.is_empty() {
-            return Err(KernelError::InvalidInput(
+            return Err(KernError::InvalidInput(
                 "task title must not be empty".into(),
             ));
         }
@@ -94,13 +94,13 @@ impl Store {
         let files: Vec<String> = input
             .files
             .iter()
-            .map(|f| kernel_core::action::normalize_rel_path(f))
+            .map(|f| kern_core::action::normalize_rel_path(f))
             .filter(|f| !f.is_empty())
             .collect();
         let mut deps: Vec<String> = Vec::new();
         for dep in &input.dependencies {
             if dep == &id {
-                return Err(KernelError::InvalidInput(
+                return Err(KernError::InvalidInput(
                     "a task cannot depend on itself".into(),
                 ));
             }
@@ -115,7 +115,7 @@ impl Store {
                 .optional()
                 .map_err(map_sqlite)?;
             if exists.is_none() {
-                return Err(KernelError::NotFound(format!("dependency task `{dep}`")));
+                return Err(KernError::NotFound(format!("dependency task `{dep}`")));
             }
         }
         tx.execute(
@@ -141,7 +141,7 @@ impl Store {
         }
         tx.commit().map_err(map_sqlite)?;
         self.get_task(&id)?
-            .ok_or_else(|| KernelError::Storage("inserted task disappeared".into()))
+            .ok_or_else(|| KernError::Storage("inserted task disappeared".into()))
     }
 
     fn load_task_dependencies(&self, task_id: &str) -> Result<Vec<String>> {
@@ -230,7 +230,7 @@ impl Store {
     ) -> Result<Vec<Task>> {
         let wanted: HashSet<String> = files
             .iter()
-            .map(|f| kernel_core::action::normalize_rel_path(f))
+            .map(|f| kern_core::action::normalize_rel_path(f))
             .filter(|f| !f.is_empty())
             .collect();
         if wanted.is_empty() {
@@ -271,26 +271,26 @@ impl Store {
         if changed == 0 {
             let task = self
                 .get_task(id)?
-                .ok_or_else(|| KernelError::NotFound(format!("task `{id}`")))?;
+                .ok_or_else(|| KernError::NotFound(format!("task `{id}`")))?;
             if task.status.is_terminal() {
-                return Err(KernelError::Conflict(format!(
+                return Err(KernError::Conflict(format!(
                     "task `{id}` is already {}",
                     task.status
                 )));
             }
             if let Some(owner) = &task.owner_session {
                 if owner != session_id {
-                    return Err(KernelError::Conflict(format!(
+                    return Err(KernError::Conflict(format!(
                         "task `{id}` is already owned by session `{owner}`"
                     )));
                 }
             }
-            return Err(KernelError::Conflict(format!(
+            return Err(KernError::Conflict(format!(
                 "task `{id}` could not be claimed; state changed concurrently"
             )));
         }
         self.get_task(id)?
-            .ok_or_else(|| KernelError::Storage("claimed task disappeared".into()))
+            .ok_or_else(|| KernError::Storage("claimed task disappeared".into()))
     }
 
     /// Release ownership of a task back to the pool.
@@ -309,9 +309,9 @@ impl Store {
         if changed == 0 {
             let task = self
                 .get_task(id)?
-                .ok_or_else(|| KernelError::NotFound(format!("task `{id}`")))?;
+                .ok_or_else(|| KernError::NotFound(format!("task `{id}`")))?;
             if task.status.is_terminal() {
-                return Err(KernelError::Conflict(format!(
+                return Err(KernError::Conflict(format!(
                     "task `{id}` is {} and cannot be released",
                     task.status
                 )));
@@ -319,21 +319,21 @@ impl Store {
             match &task.owner_session {
                 None => return Ok(task),
                 Some(owner) => {
-                    return Err(KernelError::Conflict(format!(
+                    return Err(KernError::Conflict(format!(
                         "task `{id}` is owned by session `{owner}`, not `{session_id}`"
                     )))
                 }
             }
         }
         self.get_task(id)?
-            .ok_or_else(|| KernelError::Storage("released task disappeared".into()))
+            .ok_or_else(|| KernError::Storage("released task disappeared".into()))
     }
 
     /// Unfinished dependencies blocking a task.
     pub fn task_blockers(&self, id: &str) -> Result<Vec<Task>> {
         let task = self
             .get_task(id)?
-            .ok_or_else(|| KernelError::NotFound(format!("task `{id}`")))?;
+            .ok_or_else(|| KernError::NotFound(format!("task `{id}`")))?;
         let mut blockers = Vec::new();
         for dep in &task.dependencies {
             if let Some(dep_task) = self.get_task(dep)? {
@@ -357,7 +357,7 @@ impl Store {
             Some(files) => {
                 let normalized: Vec<String> = files
                     .iter()
-                    .map(|f| kernel_core::action::normalize_rel_path(f))
+                    .map(|f| kern_core::action::normalize_rel_path(f))
                     .filter(|f| !f.is_empty())
                     .collect();
                 Some(serde_json::to_string(&normalized)?)
@@ -385,14 +385,14 @@ impl Store {
         if changed == 0 {
             let task = self
                 .get_task(id)?
-                .ok_or_else(|| KernelError::NotFound(format!("task `{id}`")))?;
-            return Err(KernelError::Conflict(format!(
+                .ok_or_else(|| KernError::NotFound(format!("task `{id}`")))?;
+            return Err(KernError::Conflict(format!(
                 "task `{id}` is {} and cannot be edited",
                 task.status
             )));
         }
         self.get_task(id)?
-            .ok_or_else(|| KernelError::Storage("updated task disappeared".into()))
+            .ok_or_else(|| KernError::Storage("updated task disappeared".into()))
     }
 
     /// Transition a task to a non-terminal status (open, in_progress, blocked,
@@ -405,7 +405,7 @@ impl Store {
         note: Option<&str>,
     ) -> Result<Task> {
         if status == TaskStatus::Done {
-            return Err(KernelError::InvalidInput(
+            return Err(KernError::InvalidInput(
                 "use complete_task to mark a task done with evidence".into(),
             ));
         }
@@ -423,26 +423,26 @@ impl Store {
         if changed == 0 {
             let task = self
                 .get_task(id)?
-                .ok_or_else(|| KernelError::NotFound(format!("task `{id}`")))?;
+                .ok_or_else(|| KernError::NotFound(format!("task `{id}`")))?;
             if task.status.is_terminal() {
-                return Err(KernelError::Conflict(format!(
+                return Err(KernError::Conflict(format!(
                     "task `{id}` is {} and cannot change status",
                     task.status
                 )));
             }
             if let (Some(owner), Some(actor)) = (&task.owner_session, actor_session) {
                 if owner != actor {
-                    return Err(KernelError::Conflict(format!(
+                    return Err(KernError::Conflict(format!(
                         "task `{id}` is owned by session `{owner}`, not `{actor}`"
                     )));
                 }
             }
-            return Err(KernelError::Conflict(format!(
+            return Err(KernError::Conflict(format!(
                 "task `{id}` state changed concurrently"
             )));
         }
         self.get_task(id)?
-            .ok_or_else(|| KernelError::Storage("updated task disappeared".into()))
+            .ok_or_else(|| KernError::Storage("updated task disappeared".into()))
     }
 
     /// Mark a task done. Requires non-empty completion evidence and no
@@ -455,7 +455,7 @@ impl Store {
     ) -> Result<Task> {
         let evidence = evidence.trim();
         if evidence.is_empty() {
-            return Err(KernelError::InvalidInput(
+            return Err(KernError::InvalidInput(
                 "completion evidence must not be empty".into(),
             ));
         }
@@ -482,23 +482,23 @@ impl Store {
         if changed == 0 {
             let task = self
                 .get_task(id)?
-                .ok_or_else(|| KernelError::NotFound(format!("task `{id}`")))?;
+                .ok_or_else(|| KernError::NotFound(format!("task `{id}`")))?;
             if task.status == TaskStatus::Done {
                 return Ok(task);
             }
             if task.status == TaskStatus::Abandoned {
-                return Err(KernelError::Conflict(format!(
+                return Err(KernError::Conflict(format!(
                     "task `{id}` is abandoned and cannot be completed"
                 )));
             }
             match (&task.owner_session, actor_session) {
                 (Some(owner), Some(actor)) if owner != actor => {
-                    return Err(KernelError::Conflict(format!(
+                    return Err(KernError::Conflict(format!(
                         "task `{id}` is owned by session `{owner}`, not `{actor}`"
                     )));
                 }
                 (Some(owner), None) => {
-                    return Err(KernelError::Conflict(format!(
+                    return Err(KernError::Conflict(format!(
                         "task `{id}` is owned by session `{owner}`; pass a matching session or release it first"
                     )));
                 }
@@ -510,17 +510,17 @@ impl Store {
                     .iter()
                     .map(|t| format!("{} ({})", t.id, t.status))
                     .collect();
-                return Err(KernelError::Conflict(format!(
+                return Err(KernError::Conflict(format!(
                     "task `{id}` has unfinished dependencies: {}",
                     list.join(", ")
                 )));
             }
-            return Err(KernelError::Conflict(format!(
+            return Err(KernError::Conflict(format!(
                 "task `{id}` state changed concurrently"
             )));
         }
         self.get_task(id)?
-            .ok_or_else(|| KernelError::Storage("completed task disappeared".into()))
+            .ok_or_else(|| KernError::Storage("completed task disappeared".into()))
     }
 
     /// Atomically transfer task ownership from one session to another and
@@ -543,10 +543,10 @@ impl Store {
             .optional()
             .map_err(map_sqlite)?;
         match target_active.as_deref() {
-            None => return Err(KernelError::NotFound(format!("session `{to_session}`"))),
+            None => return Err(KernError::NotFound(format!("session `{to_session}`"))),
             Some("active") => {}
             Some(_) => {
-                return Err(KernelError::Conflict(format!(
+                return Err(KernError::Conflict(format!(
                     "target session `{to_session}` is ended and cannot receive a handoff"
                 )))
             }
@@ -573,13 +573,13 @@ impl Store {
                 .optional()
                 .map_err(map_sqlite)?;
             return match existing {
-                None => Err(KernelError::NotFound(format!("task `{id}`"))),
+                None => Err(KernError::NotFound(format!("task `{id}`"))),
                 Some((status, _)) if status == "done" || status == "abandoned" => {
-                    Err(KernelError::Conflict(format!(
+                    Err(KernError::Conflict(format!(
                         "task `{id}` is {status} and cannot be handed off"
                     )))
                 }
-                Some((_, owner)) => Err(KernelError::Conflict(format!(
+                Some((_, owner)) => Err(KernError::Conflict(format!(
                     "task `{id}` is owned by `{}`, not `{from_session}`",
                     owner.as_deref().unwrap_or("nobody")
                 ))),
@@ -614,17 +614,17 @@ impl Store {
 
     pub fn add_task_dependency(&self, task_id: &str, depends_on: &str) -> Result<Task> {
         if task_id == depends_on {
-            return Err(KernelError::InvalidInput(
+            return Err(KernError::InvalidInput(
                 "a task cannot depend on itself".into(),
             ));
         }
         for (id, label) in [(task_id, "task"), (depends_on, "dependency task")] {
             if self.get_task(id)?.is_none() {
-                return Err(KernelError::NotFound(format!("{label} `{id}`")));
+                return Err(KernError::NotFound(format!("{label} `{id}`")));
             }
         }
         if self.reaches(depends_on, task_id)? {
-            return Err(KernelError::Conflict(format!(
+            return Err(KernError::Conflict(format!(
                 "adding dependency {task_id} -> {depends_on} would create a cycle"
             )));
         }
@@ -641,7 +641,7 @@ impl Store {
             )
             .map_err(map_sqlite)?;
         self.get_task(task_id)?
-            .ok_or_else(|| KernelError::Storage("task disappeared".into()))
+            .ok_or_else(|| KernError::Storage("task disappeared".into()))
     }
 
     pub fn remove_task_dependency(&self, task_id: &str, depends_on: &str) -> Result<Task> {
@@ -653,7 +653,7 @@ impl Store {
             )
             .map_err(map_sqlite)?;
         if changed == 0 {
-            return Err(KernelError::NotFound(format!(
+            return Err(KernError::NotFound(format!(
                 "dependency {task_id} -> {depends_on}"
             )));
         }
@@ -664,7 +664,7 @@ impl Store {
             )
             .map_err(map_sqlite)?;
         self.get_task(task_id)?
-            .ok_or_else(|| KernelError::Storage("task disappeared".into()))
+            .ok_or_else(|| KernError::Storage("task disappeared".into()))
     }
 
     /// Depth-first search: does `from` transitively depend on `target`?
@@ -701,12 +701,12 @@ impl Store {
     ) -> Result<Lock> {
         let resource = resource.trim();
         if resource.is_empty() {
-            return Err(KernelError::InvalidInput(
+            return Err(KernError::InvalidInput(
                 "lock resource must not be empty".into(),
             ));
         }
         if ttl_seconds == 0 {
-            return Err(KernelError::InvalidInput(
+            return Err(KernError::InvalidInput(
                 "lock ttl must be greater than zero".into(),
             ));
         }
@@ -735,7 +735,7 @@ impl Store {
         };
         for (holder, holder_mode, expires_at) in &holders {
             if holder_mode == "exclusive" || mode == LockMode::Exclusive {
-                return Err(KernelError::Conflict(format!(
+                return Err(KernError::Conflict(format!(
                     "resource `{resource}` is locked {} by session `{holder}` until {expires_at}",
                     if holder_mode == "exclusive" {
                         "exclusively"
@@ -781,7 +781,7 @@ impl Store {
     /// Extend the expiry of an existing, unexpired lock held by `session_id`.
     pub fn renew_lock(&self, resource: &str, session_id: &str, ttl_seconds: u64) -> Result<Lock> {
         if ttl_seconds == 0 {
-            return Err(KernelError::InvalidInput(
+            return Err(KernError::InvalidInput(
                 "lock ttl must be greater than zero".into(),
             ));
         }
@@ -796,7 +796,7 @@ impl Store {
             )
             .map_err(map_sqlite)?;
         if changed == 0 {
-            return Err(KernelError::NotFound(format!(
+            return Err(KernError::NotFound(format!(
                 "active lock on `{resource}` held by `{session_id}`"
             )));
         }
@@ -898,23 +898,23 @@ impl Store {
     ) -> Result<Message> {
         let body = body.trim();
         if body.is_empty() {
-            return Err(KernelError::InvalidInput(
+            return Err(KernError::InvalidInput(
                 "message body must not be empty".into(),
             ));
         }
         if self.get_session(from_session)?.is_none() {
-            return Err(KernelError::NotFound(format!(
+            return Err(KernError::NotFound(format!(
                 "sender session `{from_session}`"
             )));
         }
         if let Some(to) = to_session {
             if self.get_session(to)?.is_none() {
-                return Err(KernelError::NotFound(format!("recipient session `{to}`")));
+                return Err(KernError::NotFound(format!("recipient session `{to}`")));
             }
         }
         if let Some(task_id) = task_id {
             if self.get_task(task_id)?.is_none() {
-                return Err(KernelError::NotFound(format!("task `{task_id}`")));
+                return Err(KernError::NotFound(format!("task `{task_id}`")));
             }
         }
         let id = new_id("msg");
@@ -982,10 +982,10 @@ impl Store {
             )
             .optional()
             .map_err(map_sqlite)?
-            .ok_or_else(|| KernelError::NotFound(format!("message `{id}`")))?;
+            .ok_or_else(|| KernError::NotFound(format!("message `{id}`")))?;
         if let (Some(to), Some(reader)) = (&message.to_session, reader_session) {
             if to != reader {
-                return Err(KernelError::Conflict(format!(
+                return Err(KernError::Conflict(format!(
                     "message `{id}` is addressed to session `{to}`, not `{reader}`"
                 )));
             }
@@ -1027,7 +1027,7 @@ mod tests {
         // Evidence is mandatory.
         assert!(store.complete_task(&a.id, None, "   ").is_err());
         let done = store
-            .complete_task(&a.id, None, "cargo test -p kernel-storage")
+            .complete_task(&a.id, None, "cargo test -p kern-storage")
             .unwrap();
         assert_eq!(done.status, TaskStatus::Done);
         assert!(done.completed_at.is_some());
@@ -1045,10 +1045,10 @@ mod tests {
     fn claim_ownership_and_overlap_detection() {
         let mut store = mem();
         let s1 = store
-            .register_session(&kernel_core::models::NewSession::new("claude-code"))
+            .register_session(&kern_core::models::NewSession::new("claude-code"))
             .unwrap();
         let s2 = store
-            .register_session(&kernel_core::models::NewSession::new("codex"))
+            .register_session(&kern_core::models::NewSession::new("codex"))
             .unwrap();
         let mut input = NewTask::new("Edit index");
         input.files = vec!["src/index.rs".into()];
@@ -1086,7 +1086,7 @@ mod tests {
     #[test]
     fn concurrent_claims_have_exactly_one_winner() {
         let tmp = tempfile::tempdir().unwrap();
-        let db_path = tmp.path().join("kernel.db");
+        let db_path = tmp.path().join("kern.db");
         let mut store = Store::open(&db_path).unwrap();
         let task = store.create_task(&NewTask::new("Contended task")).unwrap();
         let task_id = task.id.clone();
@@ -1110,7 +1110,7 @@ mod tests {
         for result in &results {
             if let Err(err) = result {
                 assert!(
-                    matches!(err, KernelError::Conflict(_)),
+                    matches!(err, KernError::Conflict(_)),
                     "losers should get Conflict, got {err:?}"
                 );
             }
@@ -1208,13 +1208,13 @@ mod tests {
     fn project_scoped_messaging() {
         let store = mem();
         let a = store
-            .register_session(&kernel_core::models::NewSession::new("claude-code"))
+            .register_session(&kern_core::models::NewSession::new("claude-code"))
             .unwrap();
         let b = store
-            .register_session(&kernel_core::models::NewSession::new("codex"))
+            .register_session(&kern_core::models::NewSession::new("codex"))
             .unwrap();
         let c = store
-            .register_session(&kernel_core::models::NewSession::new("opencode"))
+            .register_session(&kern_core::models::NewSession::new("opencode"))
             .unwrap();
 
         let dm = store

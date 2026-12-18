@@ -6,10 +6,10 @@ use clap::{Args, Parser, Subcommand};
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "kernel",
+    name = "kern",
     version,
-    about = "KERNEL — universal, local-first runtime for AI coding agents",
-    long_about = "KERNEL is a local-first, harness-agnostic runtime for AI coding agents.\n\
+    about = "Kern — universal, local-first runtime for AI coding agents",
+    long_about = "Kern is a local-first, harness-agnostic runtime for AI coding agents.\n\
 It provides persistent project intelligence, deterministic policies, cooperative\n\
 coordination, audit and continuity across harnesses. No cloud, no telemetry.",
     propagate_version = true
@@ -29,7 +29,7 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    /// Initialize KERNEL in an existing project (never modifies source files).
+    /// Initialize Kern in an existing project (never modifies source files).
     Init(InitArgs),
     /// Run read-only diagnostics on the environment, integrations and project.
     Doctor,
@@ -37,7 +37,7 @@ pub enum Command {
     Status,
     /// Incrementally scan project files and refresh derived knowledge.
     Index(IndexArgs),
-    /// Write human-readable Markdown and JSON exports into .kernel/exports.
+    /// Write human-readable Markdown and JSON exports into .kern/exports.
     Export,
     /// Manage agent sessions.
     Sessions {
@@ -104,7 +104,7 @@ pub enum Command {
     Mcp(McpArgs),
     /// Handle a harness hook event read as JSON from stdin.
     Hook(HookArgs),
-    /// Remove KERNEL from this project (preview unless --yes).
+    /// Remove Kern from this project (preview unless --yes).
     Uninstall(UninstallArgs),
 }
 
@@ -418,7 +418,7 @@ pub enum AuditCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum UsageCommand {
-    /// Summarize measured consumption, estimates and KERNEL overhead.
+    /// Summarize measured consumption, estimates and Kern overhead.
     Summary {
         #[arg(long)]
         since: Option<String>,
@@ -536,7 +536,7 @@ pub struct UninstallArgs {
     /// Apply removal. Without this flag only the plan is printed.
     #[arg(long)]
     pub yes: bool,
-    /// Also remove machine-level files in ~/.kernel (registry + global config).
+    /// Also remove machine-level files in ~/.kern (registry + global config).
     #[arg(long)]
     pub purge_home: bool,
 }

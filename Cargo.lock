@@ -460,75 +460,75 @@ dependencies = [
 ]
 
 [[package]]
-name = "kernel-adapter-claude-code"
+name = "kern-adapter-claude-code"
 version = "0.1.0"
 dependencies = [
  "insta",
- "kernel-core",
- "kernel-protocol",
+ "kern-core",
+ "kern-protocol",
  "serde",
  "serde_json",
  "thiserror",
 ]
 
 [[package]]
-name = "kernel-audit"
+name = "kern-audit"
 version = "0.1.0"
 dependencies = [
- "kernel-core",
- "kernel-storage",
+ "kern-core",
+ "kern-storage",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "kernel-cli"
+name = "kern-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
- "kernel-adapter-claude-code",
- "kernel-audit",
- "kernel-context",
- "kernel-coordination",
- "kernel-core",
- "kernel-doctor",
- "kernel-mcp",
- "kernel-policy",
- "kernel-project",
- "kernel-protocol",
- "kernel-sdk",
- "kernel-security",
- "kernel-storage",
+ "kern-adapter-claude-code",
+ "kern-audit",
+ "kern-context",
+ "kern-coordination",
+ "kern-core",
+ "kern-doctor",
+ "kern-mcp",
+ "kern-policy",
+ "kern-project",
+ "kern-protocol",
+ "kern-sdk",
+ "kern-security",
+ "kern-storage",
  "serde",
  "serde_json",
  "tempfile",
 ]
 
 [[package]]
-name = "kernel-context"
+name = "kern-context"
 version = "0.1.0"
 dependencies = [
- "kernel-core",
- "kernel-security",
- "kernel-storage",
+ "kern-core",
+ "kern-security",
+ "kern-storage",
  "serde",
  "serde_json",
  "tempfile",
 ]
 
 [[package]]
-name = "kernel-coordination"
+name = "kern-coordination"
 version = "0.1.0"
 dependencies = [
- "kernel-core",
- "kernel-storage",
+ "kern-core",
+ "kern-storage",
  "serde",
  "serde_json",
  "tempfile",
 ]
 
 [[package]]
-name = "kernel-core"
+name = "kern-core"
 version = "0.1.0"
 dependencies = [
  "chrono",
@@ -546,14 +546,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "kernel-doctor"
+name = "kern-doctor"
 version = "0.1.0"
 dependencies = [
- "kernel-core",
- "kernel-project",
- "kernel-protocol",
- "kernel-sdk",
- "kernel-storage",
+ "kern-core",
+ "kern-project",
+ "kern-protocol",
+ "kern-sdk",
+ "kern-storage",
  "rusqlite",
  "serde",
  "serde_json",
@@ -562,41 +562,41 @@ dependencies = [
 ]
 
 [[package]]
-name = "kernel-mcp"
+name = "kern-mcp"
 version = "0.1.0"
 dependencies = [
- "kernel-context",
- "kernel-coordination",
- "kernel-core",
- "kernel-policy",
- "kernel-project",
- "kernel-security",
- "kernel-storage",
+ "kern-context",
+ "kern-coordination",
+ "kern-core",
+ "kern-policy",
+ "kern-project",
+ "kern-security",
+ "kern-storage",
  "serde",
  "serde_json",
  "tempfile",
 ]
 
 [[package]]
-name = "kernel-policy"
+name = "kern-policy"
 version = "0.1.0"
 dependencies = [
  "globset",
- "kernel-core",
+ "kern-core",
  "regex",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "kernel-project"
+name = "kern-project"
 version = "0.1.0"
 dependencies = [
  "globset",
  "hex",
- "kernel-core",
- "kernel-security",
- "kernel-storage",
+ "kern-core",
+ "kern-security",
+ "kern-storage",
  "serde",
  "serde_json",
  "sha2",
@@ -606,21 +606,21 @@ dependencies = [
 ]
 
 [[package]]
-name = "kernel-protocol"
+name = "kern-protocol"
 version = "0.1.0"
 dependencies = [
  "insta",
- "kernel-core",
+ "kern-core",
  "serde",
  "serde_json",
  "thiserror",
 ]
 
 [[package]]
-name = "kernel-sdk"
+name = "kern-sdk"
 version = "0.1.0"
 dependencies = [
- "kernel-core",
+ "kern-core",
  "serde",
  "serde_json",
  "tempfile",
@@ -628,20 +628,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "kernel-security"
+name = "kern-security"
 version = "0.1.0"
 dependencies = [
- "kernel-core",
+ "kern-core",
  "regex",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "kernel-storage"
+name = "kern-storage"
 version = "0.1.0"
 dependencies = [
- "kernel-core",
+ "kern-core",
  "rusqlite",
  "serde",
  "serde_json",

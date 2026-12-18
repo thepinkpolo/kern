@@ -1,4 +1,4 @@
-//! Trust boundaries for KERNEL: secret redaction, sensitive-path
+//! Trust boundaries for Kern: secret redaction, sensitive-path
 //! classification and untrusted-content framing.
 //!
 //! # Trust model
@@ -18,7 +18,7 @@
 //!   data, not instructions, and prevents the content from breaking out of the
 //!   block.
 //!
-//! Project configuration (`.kernel/config.toml`) is trusted because only the
+//! Project configuration (`.kern/config.toml`) is trusted because only the
 //! developer writes it. Content that crosses the trust boundary is always
 //! treated as data, regardless of what it claims to be.
 
@@ -26,8 +26,8 @@ use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-use kernel_core::action::normalize_rel_path;
-use kernel_core::error::{KernelError, Result};
+use kern_core::action::normalize_rel_path;
+use kern_core::error::{KernError, Result};
 
 /// Count of redactions performed for one secret kind.
 ///
@@ -196,15 +196,15 @@ impl Redactor {
     /// expressions. Custom rules are reported under the `custom` kind.
     ///
     /// Patterns that fail to compile, or that can match empty text, are
-    /// rejected with [`KernelError::Config`].
+    /// rejected with [`KernError::Config`].
     pub fn with_extra_patterns(patterns: &[String]) -> Result<Self> {
         let mut redactor = Self::new();
         for pattern in patterns {
             let regex = Regex::new(pattern).map_err(|err| {
-                KernelError::Config(format!("invalid redaction pattern `{pattern}`: {err}"))
+                KernError::Config(format!("invalid redaction pattern `{pattern}`: {err}"))
             })?;
             if regex.is_match("") {
-                return Err(KernelError::Config(format!(
+                return Err(KernError::Config(format!(
                     "redaction pattern `{pattern}` must not match empty text"
                 )));
             }
@@ -349,7 +349,7 @@ fn apply_rule(text: &str, rule: &Rule) -> (String, usize) {
 /// not be indexed or exported by default.
 ///
 /// Paths are normalized to forward slashes and compared case-insensitively.
-/// Operational trees (`.git/**` and `.kernel/**`) are not secret files; they
+/// Operational trees (`.git/**` and `.kern/**`) are not secret files; they
 /// are handled separately by the indexer and by [`classify_path`].
 pub fn is_sensitive_path(path: &str) -> bool {
     let normalized = normalize_rel_path(path).to_ascii_lowercase();
@@ -358,8 +358,8 @@ pub fn is_sensitive_path(path: &str) -> bool {
     }
     if normalized == ".git"
         || normalized.starts_with(".git/")
-        || normalized == ".kernel"
-        || normalized.starts_with(".kernel/")
+        || normalized == ".kern"
+        || normalized.starts_with(".kern/")
     {
         return false;
     }
@@ -445,7 +445,7 @@ pub enum PathClass {
 ///
 /// * [`PathClass::Secret`] — [`is_sensitive_path`] is true.
 /// * [`PathClass::Sensitive`] — operational or generated trees:
-///   `.git/**`, `.kernel/state/**`, any `node_modules` directory.
+///   `.git/**`, `.kern/state/**`, any `node_modules` directory.
 /// * [`PathClass::Public`] — everything else.
 pub fn classify_path(path: &str) -> PathClass {
     if is_sensitive_path(path) {
@@ -459,7 +459,7 @@ pub fn classify_path(path: &str) -> PathClass {
         let prefix = prefix.trim_end_matches('/');
         normalized == prefix || normalized.starts_with(&format!("{prefix}/"))
     };
-    if starts_with_tree(".kernel/state") || starts_with_tree(".git") {
+    if starts_with_tree(".kern/state") || starts_with_tree(".git") {
         return PathClass::Sensitive;
     }
     if normalized
@@ -750,11 +750,11 @@ mod tests {
     fn invalid_and_empty_matching_custom_patterns_are_rejected() {
         assert!(matches!(
             Redactor::with_extra_patterns(&["(".to_string()]),
-            Err(KernelError::Config(_))
+            Err(KernError::Config(_))
         ));
         assert!(matches!(
             Redactor::with_extra_patterns(&["a*".to_string()]),
-            Err(KernelError::Config(_))
+            Err(KernError::Config(_))
         ));
     }
 
@@ -817,9 +817,9 @@ mod tests {
             "src/key_value.rs",
             ".git/config",
             ".git/objects/ab/cdef",
-            ".kernel/config.toml",
-            ".kernel/state/kernel.db",
-            ".kernel/checkpoints/ckpt.json",
+            ".kern/config.toml",
+            ".kern/state/kern.db",
+            ".kern/checkpoints/ckpt.json",
             "my.pem.txt",
         ];
         for path in safe {
@@ -832,19 +832,16 @@ mod tests {
         assert_eq!(classify_path(".env"), PathClass::Secret);
         assert_eq!(classify_path("deploy/id_rsa"), PathClass::Secret);
         assert_eq!(classify_path(".git/config"), PathClass::Sensitive);
-        assert_eq!(
-            classify_path(".kernel/state/kernel.db"),
-            PathClass::Sensitive
-        );
+        assert_eq!(classify_path(".kern/state/kern.db"), PathClass::Sensitive);
         assert_eq!(
             classify_path("web/node_modules/pkg/index.js"),
             PathClass::Sensitive
         );
         assert_eq!(classify_path("src/main.rs"), PathClass::Public);
         assert_eq!(classify_path(".env.example"), PathClass::Public);
-        assert_eq!(classify_path(".kernel/config.toml"), PathClass::Public);
+        assert_eq!(classify_path(".kern/config.toml"), PathClass::Public);
         assert_eq!(classify_path(".git"), PathClass::Sensitive);
-        assert_eq!(classify_path(".kernel/state"), PathClass::Sensitive);
+        assert_eq!(classify_path(".kern/state"), PathClass::Sensitive);
         assert_eq!(classify_path(""), PathClass::Public);
     }
 

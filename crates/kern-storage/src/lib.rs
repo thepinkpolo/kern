@@ -1,6 +1,6 @@
-//! Authoritative local storage for KERNEL projects.
+//! Authoritative local storage for Kern projects.
 //!
-//! One SQLite database per project (`.kernel/state/kernel.db`) in WAL mode,
+//! One SQLite database per project (`.kern/state/kern.db`) in WAL mode,
 //! with FTS5 full-text search over project knowledge. Operational data never
 //! leaves this file unless explicitly exported or queried.
 
@@ -24,7 +24,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use kernel_core::{KernelError, Result};
+use kern_core::{KernError, Result};
 
 /// Handle to a project's SQLite database.
 pub struct Store {
@@ -69,7 +69,7 @@ impl Store {
     pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         if !path.is_file() {
-            return Err(KernelError::NotFound(format!(
+            return Err(KernError::NotFound(format!(
                 "database file {}",
                 path.display()
             )));
@@ -118,7 +118,7 @@ impl Store {
             .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
             .map_err(map_sqlite)?;
         if self.path.is_some() && !mode.eq_ignore_ascii_case("wal") {
-            return Err(KernelError::Storage(format!(
+            return Err(KernError::Storage(format!(
                 "could not enable WAL journal mode (got `{mode}`)"
             )));
         }
@@ -161,8 +161,8 @@ impl Store {
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .map_err(map_sqlite)?;
         if version > SCHEMA_VERSION {
-            return Err(KernelError::Storage(format!(
-                "database schema version {version} is newer than this binary supports ({SCHEMA_VERSION}); upgrade KERNEL"
+            return Err(KernError::Storage(format!(
+                "database schema version {version} is newer than this binary supports ({SCHEMA_VERSION}); upgrade Kern"
             )));
         }
         if version < 1 {
@@ -228,13 +228,13 @@ impl Store {
     }
 }
 
-pub(crate) fn map_sqlite(err: rusqlite::Error) -> KernelError {
-    KernelError::Storage(err.to_string())
+pub(crate) fn map_sqlite(err: rusqlite::Error) -> KernError {
+    KernError::Storage(err.to_string())
 }
 
 pub(crate) fn parse_enum<T>(value: String, column: &str) -> std::result::Result<T, rusqlite::Error>
 where
-    T: std::str::FromStr<Err = KernelError>,
+    T: std::str::FromStr<Err = KernError>,
 {
     value.parse::<T>().map_err(|err| {
         rusqlite::Error::FromSqlConversionFailure(

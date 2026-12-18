@@ -4,11 +4,11 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
 
-use crate::error::{KernelError, Result};
-use crate::paths::{KernelPaths, ProjectPaths};
-use crate::{DEFAULT_CONTEXT_TOKENS, KERNEL_DIR};
+use crate::error::{KernError, Result};
+use crate::paths::{KernPaths, ProjectPaths};
+use crate::{DEFAULT_CONTEXT_TOKENS, KERN_DIR};
 
-/// Machine-level configuration stored in `~/.kernel/config.toml`.
+/// Machine-level configuration stored in `~/.kern/config.toml`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct GlobalConfig {
@@ -64,7 +64,7 @@ impl GlobalConfig {
         Ok(config)
     }
 
-    pub fn load_or_create(paths: &KernelPaths) -> Result<Self> {
+    pub fn load_or_create(paths: &KernPaths) -> Result<Self> {
         let path = paths.global_config();
         if path.exists() {
             Self::load(&path)
@@ -88,10 +88,10 @@ impl GlobalConfig {
     pub fn validate(&self) -> Result<()> {
         for pattern in &self.redaction.extra_patterns {
             let regex = regex::Regex::new(pattern).map_err(|err| {
-                KernelError::Config(format!("invalid redaction pattern `{pattern}`: {err}"))
+                KernError::Config(format!("invalid redaction pattern `{pattern}`: {err}"))
             })?;
             if regex.is_match("") {
-                return Err(KernelError::Config(format!(
+                return Err(KernError::Config(format!(
                     "redaction pattern `{pattern}` must not match empty text"
                 )));
             }
@@ -100,7 +100,7 @@ impl GlobalConfig {
     }
 }
 
-/// Project configuration stored in `<project>/.kernel/config.toml`.
+/// Project configuration stored in `<project>/.kern/config.toml`.
 ///
 /// This file is safe to share: it contains no secrets, transcripts or
 /// operational data. It is parsed as trusted configuration because only the
@@ -184,7 +184,7 @@ impl Default for IndexingSection {
 
 /// A single deterministic policy rule.
 ///
-/// Evaluation order is documented in `kernel-policy`: explicit deny wins over
+/// Evaluation order is documented in `kern-policy`: explicit deny wins over
 /// require_approval, which wins over allow, which wins over the default.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PolicyRule {
@@ -244,8 +244,8 @@ impl Default for PolicySection {
                 "**/*.key".into(),
                 ".git/**".into(),
                 "**/.git/**".into(),
-                ".kernel/state/**".into(),
-                "**/.kernel/state/**".into(),
+                ".kern/state/**".into(),
+                "**/.kern/state/**".into(),
             ],
             restricted_commands: vec![
                 "rm -rf /".into(),
@@ -310,9 +310,9 @@ impl ProjectConfig {
     pub fn load(path: &Path) -> Result<Self> {
         let text = fs::read_to_string(path).map_err(|err| {
             if err.kind() == std::io::ErrorKind::NotFound {
-                KernelError::Config(format!("missing config file {}", path.display()))
+                KernError::Config(format!("missing config file {}", path.display()))
             } else {
-                KernelError::Io(err)
+                KernError::Io(err)
             }
         })?;
         let config: ProjectConfig = toml::from_str(&text)?;
@@ -334,12 +334,12 @@ impl ProjectConfig {
     /// instead of silently disabling enforcement.
     pub fn validate(&self) -> Result<()> {
         if self.context.max_tokens < 64 {
-            return Err(KernelError::Config(
+            return Err(KernError::Config(
                 "context.max_tokens must be at least 64".into(),
             ));
         }
         if self.context.max_items == 0 {
-            return Err(KernelError::Config(
+            return Err(KernError::Config(
                 "context.max_items must be greater than 0".into(),
             ));
         }
@@ -356,18 +356,16 @@ impl ProjectConfig {
                 .backslash_escape(false)
                 .build()
                 .map_err(|err| {
-                    KernelError::Config(format!("invalid glob pattern `{pattern}`: {err}"))
+                    KernError::Config(format!("invalid glob pattern `{pattern}`: {err}"))
                 })?;
         }
         let mut seen_ids = std::collections::BTreeSet::new();
         for rule in &self.policy.rules {
             if rule.id.trim().is_empty() {
-                return Err(KernelError::Config(
-                    "policy rule id must not be empty".into(),
-                ));
+                return Err(KernError::Config("policy rule id must not be empty".into()));
             }
             if !seen_ids.insert(rule.id.as_str()) {
-                return Err(KernelError::Config(format!(
+                return Err(KernError::Config(format!(
                     "duplicate policy rule id `{}`",
                     rule.id
                 )));
@@ -377,7 +375,7 @@ impl ProjectConfig {
                 effect.as_str(),
                 "deny" | "require_approval" | "requireapproval" | "approval" | "allow" | "audit"
             ) {
-                return Err(KernelError::Config(format!(
+                return Err(KernError::Config(format!(
                     "policy rule `{}` has invalid effect `{}`",
                     rule.id, rule.effect
                 )));
@@ -391,7 +389,7 @@ impl ProjectConfig {
                     .literal_separator(false)
                     .build()
                     .map_err(|err| {
-                        KernelError::Config(format!(
+                        KernError::Config(format!(
                             "policy rule `{}` has invalid target `{}`: {err}",
                             rule.id, rule.target
                         ))
@@ -413,11 +411,11 @@ impl ProjectConfig {
     }
 }
 
-/// Write the project-local `.kernel/.gitignore` that keeps operational data
+/// Write the project-local `.kern/.gitignore` that keeps operational data
 /// (database, audit logs, checkpoints) out of version control by default.
-pub fn write_kernel_gitignore(project: &ProjectPaths) -> Result<()> {
+pub fn write_kern_gitignore(project: &ProjectPaths) -> Result<()> {
     let contents = "\
-# Generated by KERNEL. Operational data stays private by default.\n\
+# Generated by Kern. Operational data stays private by default.\n\
 state/\n\
 checkpoints/\n\
 *.db\n\
@@ -427,28 +425,28 @@ checkpoints/\n\
 *.log\n\
 *.tmp\n\
 ";
-    let path = project.kernel_dir.join(".gitignore");
+    let path = project.kern_dir.join(".gitignore");
     fs::write(path, contents)?;
     Ok(())
 }
 
 /// Marker comment placed at the top of generated config files.
 pub const CONFIG_HEADER: &str = "\
-# KERNEL project configuration (safe to commit).\n\
-# Operational data lives under .kernel/state/ and is ignored by .kernel/.gitignore.\n";
+# Kern project configuration (safe to commit).\n\
+# Operational data lives under .kern/state/ and is ignored by .kern/.gitignore.\n";
 
 /// Load project configuration from a discovered project, failing with a clear
 /// message when the project is not initialized.
 pub fn load_project_config(project: &ProjectPaths) -> Result<ProjectConfig> {
     if !project.config.exists() {
-        return Err(KernelError::NotInitialized(project.root.clone()));
+        return Err(KernError::NotInitialized(project.root.clone()));
     }
     ProjectConfig::load(&project.config)
 }
 
 /// Helper used by CLI output.
-pub fn kernel_dir_name() -> &'static str {
-    KERNEL_DIR
+pub fn kern_dir_name() -> &'static str {
+    KERN_DIR
 }
 
 #[cfg(test)]

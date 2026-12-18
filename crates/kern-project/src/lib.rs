@@ -1,9 +1,9 @@
 //! Project initialization, reconstruction, incremental indexing, Markdown
-//! exports and checkpoints for KERNEL.
+//! exports and checkpoints for Kern.
 //!
-//! KERNEL is a local-first, harness-agnostic runtime for AI coding agents.
+//! Kern is a local-first, harness-agnostic runtime for AI coding agents.
 //! This crate owns everything that turns an existing project directory into
-//! verified baseline knowledge inside `.kernel/`:
+//! verified baseline knowledge inside `.kern/`:
 //!
 //! - [`init`]: initialize a project, refresh the index incrementally, rebuild
 //!   derived knowledge;

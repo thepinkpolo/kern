@@ -1,5 +1,5 @@
 ﻿[package]
-name = "kernel-sdk"
+name = "kern-sdk"
 description = "Versioned plugin manifest schema, permission model and trust evaluation."
 version.workspace = true
 edition.workspace = true
@@ -9,7 +9,7 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-kernel-core = { path = "../kernel-core", version = "0.1.0" }
+kern-core = { path = "../kern-core", version = "0.1.0" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }

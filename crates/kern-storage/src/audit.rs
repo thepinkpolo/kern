@@ -1,8 +1,8 @@
 use rusqlite::{params, Row};
 
-use kernel_core::ids::now_rfc3339;
-use kernel_core::models::{AuditOutcome, AuditRecord, NewAudit};
-use kernel_core::Result;
+use kern_core::ids::now_rfc3339;
+use kern_core::models::{AuditOutcome, AuditRecord, NewAudit};
+use kern_core::Result;
 
 use crate::{map_sqlite, parse_enum, parse_json, Store};
 
@@ -48,7 +48,7 @@ impl Store {
     /// Append an audit record.
     pub fn append_audit(&self, input: &NewAudit) -> Result<AuditRecord> {
         if input.action.trim().is_empty() {
-            return Err(kernel_core::KernelError::InvalidInput(
+            return Err(kern_core::KernError::InvalidInput(
                 "audit action must not be empty".into(),
             ));
         }

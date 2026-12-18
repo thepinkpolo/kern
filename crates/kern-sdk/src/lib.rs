@@ -1,7 +1,7 @@
 //! Versioned plugin manifests, permission model and trust evaluation.
 //!
 //! Phase 1 of the plugin system is **declarative only**: a plugin is a
-//! directory containing a `kernel-plugin.toml` manifest. Nothing in this crate
+//! directory containing a `kern-plugin.toml` manifest. Nothing in this crate
 //! loads, executes or links plugin code. Discovery merely parses manifests and
 //! reports errors per directory; [`evaluate_trust`] only says whether a
 //! manifest *would* be eligible for loading in a future phase, and only when
@@ -22,14 +22,14 @@ use std::str::FromStr;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use kernel_core::config::PluginsConfig;
-use kernel_core::error::KernelError;
+use kern_core::config::PluginsConfig;
+use kern_core::error::KernError;
 
 /// Manifest schema version understood by this build.
 pub const PLUGIN_SCHEMA_VERSION: &str = "1";
 
 /// File name expected inside each plugin directory.
-pub const MANIFEST_FILE_NAME: &str = "kernel-plugin.toml";
+pub const MANIFEST_FILE_NAME: &str = "kern-plugin.toml";
 
 /// Capability a plugin may request in its manifest.
 ///
@@ -101,7 +101,7 @@ impl fmt::Display for Permission {
 }
 
 impl FromStr for Permission {
-    type Err = KernelError;
+    type Err = KernError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let normalized = value.trim().to_ascii_lowercase();
@@ -123,7 +123,7 @@ impl FromStr for Permission {
             "hook:events" | "hook_events" | "hooks:events" | "events:hook" => {
                 Ok(Permission::HookEvents)
             }
-            other => Err(KernelError::InvalidInput(format!(
+            other => Err(KernError::InvalidInput(format!(
                 "unknown plugin permission `{other}`"
             ))),
         }
@@ -149,7 +149,7 @@ impl<'de> Deserialize<'de> for Permission {
     }
 }
 
-/// Parsed `kernel-plugin.toml` manifest.
+/// Parsed `kern-plugin.toml` manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginManifest {
     pub schema_version: String,
@@ -310,7 +310,7 @@ pub struct DiscoveredPlugin {
     pub error: Option<String>,
 }
 
-/// Scan immediate subdirectories of `dir` for `kernel-plugin.toml`.
+/// Scan immediate subdirectories of `dir` for `kern-plugin.toml`.
 ///
 /// Each subdirectory yields exactly one entry: a parsed manifest on success or
 /// an error description when the manifest is missing or invalid. Entries are
@@ -742,14 +742,14 @@ description = "Bare minimum."
     fn discovered_plugins_serialize_for_cli_output() {
         let entries = vec![
             DiscoveredPlugin {
-                manifest_path: PathBuf::from("plugins/a/kernel-plugin.toml"),
+                manifest_path: PathBuf::from("plugins/a/kern-plugin.toml"),
                 directory: PathBuf::from("plugins/a"),
                 id: Some("a-plugin".into()),
                 manifest: Some(manifest_with("a")),
                 error: None,
             },
             DiscoveredPlugin {
-                manifest_path: PathBuf::from("plugins/b/kernel-plugin.toml"),
+                manifest_path: PathBuf::from("plugins/b/kern-plugin.toml"),
                 directory: PathBuf::from("plugins/b"),
                 id: None,
                 manifest: None,

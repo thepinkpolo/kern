@@ -4,19 +4,19 @@
 //! `tool_input`, ...) into normalized [`EventKind`] values, and builds hook
 //! output JSON for policy decisions and context injection. It also provides
 //! configuration snippets for Claude Code `settings.json` hooks and the
-//! KERNEL MCP server entry.
+//! Kern MCP server entry.
 //!
 //! Only a missing, empty or non-string `hook_event_name` is treated as an
 //! error. Unrecognized hook event names normalize to a recoverable
-//! [`EventKind::Error`] envelope so that installing KERNEL hooks never breaks
+//! [`EventKind::Error`] envelope so that installing Kern hooks never breaks
 //! an agent when Claude Code adds new hook events.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use kernel_core::{KernelError, Result};
-use kernel_protocol::capability::{builtin_adapters, AdapterManifest};
-use kernel_protocol::event::{EventEnvelope, EventKind};
+use kern_core::{KernError, Result};
+use kern_protocol::capability::{builtin_adapters, AdapterManifest};
+use kern_protocol::event::{EventEnvelope, EventKind};
 
 /// Harness id used in envelopes and adapter manifests.
 pub const HARNESS_ID: &str = "claude-code";
@@ -55,7 +55,7 @@ pub fn supported_hook_events() -> &'static [&'static str] {
     SUPPORTED_HOOK_EVENTS
 }
 
-/// Normalize a Claude Code hook payload into a KERNEL event envelope.
+/// Normalize a Claude Code hook payload into a Kern event envelope.
 ///
 /// Requires `hook_event_name` on the input object. All other fields are
 /// optional and degrade to empty or `None` values when missing or malformed.
@@ -69,7 +69,7 @@ pub fn normalize_event(input: &Value) -> Result<EventEnvelope> {
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .ok_or_else(|| {
-            KernelError::InvalidInput(
+            KernError::InvalidInput(
                 "Claude Code hook input must contain a non-empty string `hook_event_name`"
                     .to_string(),
             )
@@ -191,13 +191,13 @@ pub fn post_tool_failure_output(context: &str) -> Value {
     json!({ "systemMessage": context })
 }
 
-/// Build the Claude Code `settings.json` fragment that registers KERNEL hooks.
+/// Build the Claude Code `settings.json` fragment that registers Kern hooks.
 ///
 /// Registers `PreToolUse` with matcher `"*"` and the session, prompt, post-tool
 /// and end events without a matcher. Every hook runs
-/// `"{kernel_command} hook claude-code"` with a 10 second timeout.
-pub fn hook_settings_snippet(kernel_command: &str) -> Value {
-    let command = format!("{} hook {HARNESS_ID}", kernel_command.trim());
+/// `"{kern_command} hook claude-code"` with a 10 second timeout.
+pub fn hook_settings_snippet(kern_command: &str) -> Value {
+    let command = format!("{} hook {HARNESS_ID}", kern_command.trim());
     let hook = json!({
         "type": "command",
         "command": command,
@@ -218,13 +218,13 @@ pub fn hook_settings_snippet(kernel_command: &str) -> Value {
     })
 }
 
-/// Build the `.mcp.json` fragment that exposes KERNEL over stdio MCP.
-pub fn mcp_config_snippet(kernel_bin: &str) -> Value {
+/// Build the `.mcp.json` fragment that exposes Kern over stdio MCP.
+pub fn mcp_config_snippet(kern_bin: &str) -> Value {
     json!({
         "mcpServers": {
-            "kernel": {
+            "kern": {
                 "type": "stdio",
-                "command": kernel_bin,
+                "command": kern_bin,
                 "args": ["mcp"],
             }
         }
@@ -266,8 +266,8 @@ fn subagent_message(input: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernel_protocol::capability::{AdapterRegistry, Support, Verification};
-    use kernel_protocol::event::EVENT_SCHEMA_VERSION;
+    use kern_protocol::capability::{AdapterRegistry, Support, Verification};
+    use kern_protocol::event::EVENT_SCHEMA_VERSION;
 
     fn normalize(input: Value) -> EventEnvelope {
         normalize_event(&input).expect("input should normalize")
@@ -618,7 +618,7 @@ mod tests {
             json!("SessionStart"),
         ] {
             assert!(
-                matches!(normalize_event(&input), Err(KernelError::InvalidInput(_))),
+                matches!(normalize_event(&input), Err(KernError::InvalidInput(_))),
                 "input should fail: {input}"
             );
         }
@@ -739,7 +739,7 @@ mod tests {
 
     #[test]
     fn hook_settings_snippet_shape() {
-        let snippet = hook_settings_snippet("kernel");
+        let snippet = hook_settings_snippet("kern");
         let hooks = snippet["hooks"].as_object().expect("hooks object");
 
         let pre_tool = hooks["PreToolUse"].as_array().expect("PreToolUse array");
@@ -748,7 +748,7 @@ mod tests {
         let pre_hooks = pre_tool[0]["hooks"].as_array().expect("PreToolUse hooks");
         assert_eq!(pre_hooks.len(), 1);
         assert_eq!(pre_hooks[0]["type"], "command");
-        assert_eq!(pre_hooks[0]["command"], "kernel hook claude-code");
+        assert_eq!(pre_hooks[0]["command"], "kern hook claude-code");
         assert_eq!(pre_hooks[0]["timeout"], 10);
 
         for event in [
@@ -764,7 +764,7 @@ mod tests {
             let event_hooks = entries[0]["hooks"].as_array().expect("event hooks");
             assert_eq!(event_hooks.len(), 1);
             assert_eq!(event_hooks[0]["type"], "command");
-            assert_eq!(event_hooks[0]["command"], "kernel hook claude-code");
+            assert_eq!(event_hooks[0]["command"], "kern hook claude-code");
             assert_eq!(event_hooks[0]["timeout"], 10);
         }
         assert_eq!(hooks.len(), 6);
@@ -774,28 +774,28 @@ mod tests {
 
     #[test]
     fn hook_settings_snippet_trims_command() {
-        let snippet = hook_settings_snippet("  kernel --profile dev  ");
+        let snippet = hook_settings_snippet("  kern --profile dev  ");
         assert_eq!(
             snippet["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
-            "kernel --profile dev hook claude-code"
+            "kern --profile dev hook claude-code"
         );
     }
 
     #[test]
     fn mcp_config_snippet_shape() {
-        let snippet = mcp_config_snippet("kernel.exe");
+        let snippet = mcp_config_snippet("kern.exe");
         assert_eq!(
             snippet,
             json!({
                 "mcpServers": {
-                    "kernel": {
+                    "kern": {
                         "type": "stdio",
-                        "command": "kernel.exe",
+                        "command": "kern.exe",
                         "args": ["mcp"],
                     }
                 }
             })
         );
-        insta::assert_json_snapshot!(mcp_config_snippet("kernel"));
+        insta::assert_json_snapshot!(mcp_config_snippet("kern"));
     }
 }

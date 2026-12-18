@@ -1,6 +1,6 @@
 //! Read-only Git metadata parsing without external Git libraries or processes.
 //!
-//! KERNEL only needs to know where the repository is, which branch is checked
+//! Kern only needs to know where the repository is, which branch is checked
 //! out, which commit `HEAD` points at and whether this is a linked worktree.
 //! Commit history is never enumerated or summarized.
 
@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use kernel_core::Result;
+use kern_core::Result;
 
 /// Minimal observable Git baseline for a project root.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

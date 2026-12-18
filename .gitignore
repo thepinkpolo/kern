@@ -4,10 +4,10 @@
 .DS_Store
 Thumbs.db
 
-# Local KERNEL runtime data (never commit project databases or operational logs)
-.kernel/state/
-.kernel/checkpoints/
-.kernel/.gitignore
+# Local Kern runtime data (never commit project databases or operational logs)
+.kern/state/
+.kern/checkpoints/
+.kern/.gitignore
 node_modules/
 docs/.vitepress/cache/
 docs/.vitepress/dist/

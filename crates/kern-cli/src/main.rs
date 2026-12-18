@@ -1,4 +1,4 @@
-//! The `kernel` command line interface.
+//! The `kern` command line interface.
 
 mod args;
 mod hook;
@@ -11,18 +11,18 @@ use clap::Parser;
 use serde_json::{json, Value};
 
 use args::*;
-use kernel_core::action::ActionKind;
-use kernel_core::config::{load_project_config, GlobalConfig};
-use kernel_core::ids::{now_rfc3339, timestamp_after_seconds};
-use kernel_core::models::{
+use kern_core::action::ActionKind;
+use kern_core::config::{load_project_config, GlobalConfig};
+use kern_core::ids::{now_rfc3339, timestamp_after_seconds};
+use kern_core::models::{
     AuditOutcome, KnowledgeEntry, LockMode, MessageKind, NewKnowledge, NewSession, NewTask,
     TaskPriority, TaskStatus,
 };
-use kernel_core::paths::ProjectPaths;
-use kernel_core::provenance::{KnowledgeKind, Provenance};
-use kernel_core::registry::Registry;
-use kernel_core::{KernelError, Result, VERSION};
-use kernel_doctor::{run_doctor, DoctorReport, Severity};
+use kern_core::paths::ProjectPaths;
+use kern_core::provenance::{KnowledgeKind, Provenance};
+use kern_core::registry::Registry;
+use kern_core::{KernError, Result, VERSION};
+use kern_doctor::{run_doctor, DoctorReport, Severity};
 
 fn main() {
     let cli = Cli::parse();
@@ -70,7 +70,7 @@ fn run(cli: Cli) -> Result<i32> {
         Command::Mcp(args) => {
             let project = util::discover_project(dir.as_deref())?;
             let config = load_project_config(&project)?;
-            kernel_mcp::serve_stdio(&project, &config, args.session.as_deref())?;
+            kern_mcp::serve_stdio(&project, &config, args.session.as_deref())?;
             Ok(0)
         }
         Command::Hook(args) => hook::run_hook(&args.adapter, dir.as_deref()),
@@ -90,22 +90,22 @@ fn cmd_init(json: bool, dir: Option<&Path>, args: InitArgs) -> Result<i32> {
         None => base,
     };
     let project = ProjectPaths::new(target);
-    let kernels = util::kernels()?;
-    kernels.ensure_home()?;
+    let kerns = util::kerns()?;
+    kerns.ensure_home()?;
     // Do not create machine-level config as a side effect of init; defaults
-    // apply when no file exists and init only creates `.kernel/` + registry.
-    let global = util::load_global(&kernels)?;
-    let options = kernel_project::InitOptions {
+    // apply when no file exists and init only creates `.kern/` + registry.
+    let global = util::load_global(&kerns)?;
+    let options = kern_project::InitOptions {
         name: args.name,
         description: args.description,
         no_index: args.no_index,
     };
-    let report = kernel_project::initialize_project(&project, &kernels, &global, &options)?;
+    let report = kern_project::initialize_project(&project, &kerns, &global, &options)?;
     if json {
         util::print_json(&report)?;
     } else {
         println!(
-            "Initialized KERNEL project \"{}\" ({})",
+            "Initialized Kern project \"{}\" ({})",
             report.name, report.project_id
         );
         println!("  Root:      {}", report.root.display());
@@ -142,12 +142,12 @@ fn cmd_init(json: bool, dir: Option<&Path>, args: InitArgs) -> Result<i32> {
                 report
                     .exports
                     .iter()
-                    .map(|name| format!(".kernel/exports/{name}"))
+                    .map(|name| format!(".kern/exports/{name}"))
                     .collect::<Vec<_>>()
                     .join(", ")
             );
         }
-        println!("Next: `kernel doctor` for diagnostics or `kernel context --query \"...\"`.");
+        println!("Next: `kern doctor` for diagnostics or `kern context --query \"...\"`.");
     }
     Ok(0)
 }
@@ -155,8 +155,8 @@ fn cmd_init(json: bool, dir: Option<&Path>, args: InitArgs) -> Result<i32> {
 fn cmd_doctor(json: bool, dir: Option<&Path>) -> Result<i32> {
     let start = util::start_dir(dir)?;
     let project = ProjectPaths::discover(&start)?;
-    let kernels = util::kernels()?;
-    let report = run_doctor(project.as_ref(), &kernels)?;
+    let kerns = util::kerns()?;
+    let report = run_doctor(project.as_ref(), &kerns)?;
     if json {
         util::print_json(&report)?;
     } else {
@@ -167,8 +167,8 @@ fn cmd_doctor(json: bool, dir: Option<&Path>) -> Result<i32> {
 
 fn print_doctor_human(report: &DoctorReport) {
     println!(
-        "KERNEL doctor — v{} ({})",
-        report.kernel_version, report.generated_at
+        "Kern doctor — v{} ({})",
+        report.kern_version, report.generated_at
     );
     if let Some(project) = &report.project {
         println!(
@@ -176,9 +176,9 @@ fn print_doctor_human(report: &DoctorReport) {
             project.name,
             project.root,
             match project.policy_enforcement {
-                kernel_doctor::PolicyEnforcement::HookConfigured => "hook configured",
-                kernel_doctor::PolicyEnforcement::AdvisoryOnly => "advisory only",
-                kernel_doctor::PolicyEnforcement::NoPolicies => "no policy rules",
+                kern_doctor::PolicyEnforcement::HookConfigured => "hook configured",
+                kern_doctor::PolicyEnforcement::AdvisoryOnly => "advisory only",
+                kern_doctor::PolicyEnforcement::NoPolicies => "no policy rules",
             }
         );
     } else {
@@ -209,13 +209,13 @@ fn print_doctor_human(report: &DoctorReport) {
             let exe = harness.executable.as_deref().unwrap_or("?");
             let block = harness.capabilities.block_tool_calls.as_str();
             let mcp = harness.mcp_client.as_str();
-            let configured = if harness.kernel_mcp_configured {
+            let configured = if harness.kern_mcp_configured {
                 "yes"
             } else {
                 "no"
             };
             println!(
-                "  - {} ({}) at {} — block: {}, MCP client: {}, KERNEL MCP configured: {}",
+                "  - {} ({}) at {} — block: {}, MCP client: {}, Kern MCP configured: {}",
                 harness.display_name, harness.id, exe, block, mcp, configured
             );
         }
@@ -232,7 +232,7 @@ fn cmd_status(json: bool, dir: Option<&Path>) -> Result<i32> {
     let stale_cutoff = timestamp_after_seconds(-(config.coordination.session_stale_seconds as i64));
     let stale_sessions = store.stale_sessions(&stale_cutoff)?.len();
     let open_tasks = store.list_tasks(
-        &kernel_storage::TaskFilter {
+        &kern_storage::TaskFilter {
             include_terminal: false,
             ..Default::default()
         },
@@ -245,7 +245,7 @@ fn cmd_status(json: bool, dir: Option<&Path>) -> Result<i32> {
     let db_bytes = fs::metadata(&project.db).map(|m| m.len()).unwrap_or(0);
 
     let payload = json!({
-        "kernel_version": VERSION,
+        "kern_version": VERSION,
         "project": {
             "id": project_id,
             "name": config.effective_name(&project.root),
@@ -253,7 +253,7 @@ fn cmd_status(json: bool, dir: Option<&Path>) -> Result<i32> {
             "db": project.db.to_string_lossy(),
             "db_bytes": db_bytes,
             "schema_version": store.schema_version()?,
-            "policy_enforcement": if config.policy == kernel_core::config::PolicySection::default() { "default" } else { "custom" },
+            "policy_enforcement": if config.policy == kern_core::config::PolicySection::default() { "default" } else { "custom" },
         },
         "knowledge": counts,
         "indexed_files": indexed_files,
@@ -303,9 +303,9 @@ fn cmd_status(json: bool, dir: Option<&Path>) -> Result<i32> {
             usage.events, usage.measured_tokens, usage.net_estimated_tokens_saved, usage.overhead_bytes
         );
         if counts.total == 0 {
-            println!("Hint: run `kernel index` to build the project knowledge baseline.");
+            println!("Hint: run `kern index` to build the project knowledge baseline.");
         } else if counts.stale > 0 {
-            println!("Hint: run `kernel index` to refresh stale entries.");
+            println!("Hint: run `kern index` to refresh stale entries.");
         }
     }
     Ok(0)
@@ -317,9 +317,9 @@ fn cmd_index(json: bool, dir: Option<&Path>, args: IndexArgs) -> Result<i32> {
     let mut store = util::open_store(&project)?;
     let redactor = util::cli_redactor()?;
     let report = if args.rebuild {
-        kernel_project::rebuild_knowledge_with_redactor(&project, &config, &mut store, &redactor)?
+        kern_project::rebuild_knowledge_with_redactor(&project, &config, &mut store, &redactor)?
     } else {
-        kernel_project::refresh_project_with_redactor(&project, &config, &mut store, &redactor)?
+        kern_project::refresh_project_with_redactor(&project, &config, &mut store, &redactor)?
     };
     if json {
         util::print_json(&report)?;
@@ -345,7 +345,7 @@ fn cmd_export(json: bool, dir: Option<&Path>) -> Result<i32> {
     let store = util::open_store(&project)?;
     let redactor = util::cli_redactor()?;
     let exports =
-        kernel_project::export_markdown_with_redactor(&project, &store, &config, &redactor)?;
+        kern_project::export_markdown_with_redactor(&project, &store, &config, &redactor)?;
     if json {
         util::print_json(&json!({
             "directory": project.exports_dir.to_string_lossy(),
@@ -366,15 +366,15 @@ fn cmd_export(json: bool, dir: Option<&Path>) -> Result<i32> {
 
 fn cmd_uninstall(json: bool, dir: Option<&Path>, args: UninstallArgs) -> Result<i32> {
     let project = util::discover_project(dir)?;
-    let kernels = util::kernels()?;
-    let registry_path = kernels.registry();
+    let kerns = util::kerns()?;
+    let registry_path = kerns.registry();
     let registry = match Registry::load(&registry_path) {
         Ok(registry) => Some(registry),
         Err(err) => {
             if args.purge_home {
                 None
             } else {
-                return Err(KernelError::Config(format!(
+                return Err(KernError::Config(format!(
                     "machine registry is unreadable ({}): {err}; pass --purge-home with --yes to remove it",
                     registry_path.display()
                 )));
@@ -384,26 +384,26 @@ fn cmd_uninstall(json: bool, dir: Option<&Path>, args: UninstallArgs) -> Result<
     let in_registry = registry
         .as_ref()
         .map(|r| {
-            r.projects.iter().any(|record| {
-                kernel_core::paths::paths_equal(Path::new(&record.path), &project.root)
-            })
+            r.projects
+                .iter()
+                .any(|record| kern_core::paths::paths_equal(Path::new(&record.path), &project.root))
         })
         .unwrap_or(false);
 
-    let kernel_dir_exists = project.kernel_dir.exists();
-    let home_exists = kernels.home.exists();
+    let kern_dir_exists = project.kern_dir.exists();
+    let home_exists = kerns.home.exists();
 
     if !args.yes {
         if json {
             util::print_json(&json!({
                 "applied": false,
                 "project_root": project.root.to_string_lossy(),
-                "kernel_dir": project.kernel_dir.to_string_lossy(),
-                "kernel_dir_exists": kernel_dir_exists,
+                "kern_dir": project.kern_dir.to_string_lossy(),
+                "kern_dir_exists": kern_dir_exists,
                 "registry": registry_path.to_string_lossy(),
                 "registry_entry_present": in_registry,
                 "purge_home": args.purge_home,
-                "home_dir": kernels.home.to_string_lossy(),
+                "home_dir": kerns.home.to_string_lossy(),
                 "home_exists": home_exists,
                 "note": "Nothing was removed. Re-run with --yes to apply."
             }))?;
@@ -411,13 +411,9 @@ fn cmd_uninstall(json: bool, dir: Option<&Path>, args: UninstallArgs) -> Result<
             println!("Uninstall preview (nothing has been removed):");
             println!(
                 "  {} {}{}",
-                if kernel_dir_exists {
-                    "remove"
-                } else {
-                    "absent"
-                },
-                project.kernel_dir.display(),
-                if kernel_dir_exists {
+                if kern_dir_exists { "remove" } else { "absent" },
+                project.kern_dir.display(),
+                if kern_dir_exists {
                     ""
                 } else {
                     " (nothing to do)"
@@ -429,10 +425,10 @@ fn cmd_uninstall(json: bool, dir: Option<&Path>, args: UninstallArgs) -> Result<
                 registry_path.display()
             );
             if args.purge_home {
-                let (removable, preserved) = machine_home_inventory(&kernels.home)?;
+                let (removable, preserved) = machine_home_inventory(&kerns.home)?;
                 println!(
                     "  machine-level Kern home {}: remove {} known file(s), preserve {} other entry/entries",
-                    kernels.home.display(),
+                    kerns.home.display(),
                     removable.len(),
                     preserved.len()
                 );
@@ -443,7 +439,7 @@ fn cmd_uninstall(json: bool, dir: Option<&Path>, args: UninstallArgs) -> Result<
                     println!("    keep    {name}");
                 }
                 println!(
-                    "  Note: only Kern config/registry files are removed. Other files and other projects' .kernel directories are untouched."
+                    "  Note: only Kern config/registry files are removed. Other files and other projects' .kern directories are untouched."
                 );
             }
             println!("Application source files are never touched.");
@@ -453,32 +449,32 @@ fn cmd_uninstall(json: bool, dir: Option<&Path>, args: UninstallArgs) -> Result<
     }
 
     // Apply.
-    let mut kernel_dir_removed = false;
-    if kernel_dir_exists {
-        // Safety: only remove the `.kernel` directory inside the disposed project root.
-        if project.kernel_dir.file_name().map(|n| n == ".kernel") != Some(true)
-            || !project.kernel_dir.starts_with(&project.root)
+    let mut kern_dir_removed = false;
+    if kern_dir_exists {
+        // Safety: only remove the `.kern` directory inside the disposed project root.
+        if project.kern_dir.file_name().map(|n| n == ".kern") != Some(true)
+            || !project.kern_dir.starts_with(&project.root)
         {
-            return Err(KernelError::InvalidInput(format!(
+            return Err(KernError::InvalidInput(format!(
                 "refusing to remove unexpected path {}",
-                project.kernel_dir.display()
+                project.kern_dir.display()
             )));
         }
-        fs::remove_dir_all(&project.kernel_dir)?;
-        kernel_dir_removed = true;
+        fs::remove_dir_all(&project.kern_dir)?;
+        kern_dir_removed = true;
     }
 
     let mut registry_entry_removed = false;
     if registry.is_some() {
         registry_entry_removed =
-            Registry::unregister_project_in_home(&kernels, &project.root)?.is_some();
+            Registry::unregister_project_in_home(&kerns, &project.root)?.is_some();
     }
 
     let mut home_purged = false;
     let mut home_removed_files: Vec<String> = Vec::new();
     let mut home_preserved: Vec<String> = Vec::new();
-    if args.purge_home && kernels.home.exists() {
-        let (removable, preserved) = machine_home_inventory(&kernels.home)?;
+    if args.purge_home && kerns.home.exists() {
+        let (removable, preserved) = machine_home_inventory(&kerns.home)?;
         for path in &removable {
             if path.is_dir() {
                 // Lock directories are removed only if empty.
@@ -494,29 +490,29 @@ fn cmd_uninstall(json: bool, dir: Option<&Path>, args: UninstallArgs) -> Result<
         }
         home_preserved.extend(preserved);
         // Remove the directory only when it is now empty; never recursive.
-        home_purged = fs::remove_dir(&kernels.home).is_ok();
+        home_purged = fs::remove_dir(&kerns.home).is_ok();
     }
 
     if json {
         util::print_json(&json!({
             "applied": true,
-            "removed_kernel_dir": kernel_dir_removed,
-            "kernel_dir": project.kernel_dir.to_string_lossy(),
+            "removed_kern_dir": kern_dir_removed,
+            "kern_dir": project.kern_dir.to_string_lossy(),
             "registry_entry_removed": registry_entry_removed,
             "home_purged": home_purged,
-            "home_dir": kernels.home.to_string_lossy(),
+            "home_dir": kerns.home.to_string_lossy(),
             "home_removed_files": home_removed_files,
             "home_preserved": home_preserved,
         }))?;
     } else {
         println!(
             "{} {}",
-            if kernel_dir_removed {
+            if kern_dir_removed {
                 "Removed"
             } else {
                 "Not present:"
             },
-            project.kernel_dir.display()
+            project.kern_dir.display()
         );
         println!(
             "{} registry entry in {}",
@@ -538,7 +534,7 @@ fn cmd_uninstall(json: bool, dir: Option<&Path>, args: UninstallArgs) -> Result<
                 } else {
                     "kept non-empty (other files preserved):"
                 },
-                kernels.home.display()
+                kerns.home.display()
             );
             for name in &home_preserved {
                 println!("  kept {name}");
@@ -633,10 +629,10 @@ fn cmd_sessions(json: bool, dir: Option<&Path>, command: SessionsCommand) -> Res
             let metadata_value = match metadata {
                 Some(text) => {
                     let value: Value = serde_json::from_str(&text).map_err(|err| {
-                        KernelError::InvalidInput(format!("--metadata must be valid JSON: {err}"))
+                        KernError::InvalidInput(format!("--metadata must be valid JSON: {err}"))
                     })?;
                     if !value.is_object() {
-                        return Err(KernelError::InvalidInput(
+                        return Err(KernError::InvalidInput(
                             "--metadata must be a JSON object".into(),
                         ));
                     }
@@ -652,7 +648,7 @@ fn cmd_sessions(json: bool, dir: Option<&Path>, command: SessionsCommand) -> Res
                 worktree,
                 metadata: metadata_value,
             };
-            let session = kernel_coordination::register_session(&store, &input)?;
+            let session = kern_coordination::register_session(&store, &input)?;
             if json {
                 util::print_json(&session)?;
             } else {
@@ -663,7 +659,7 @@ fn cmd_sessions(json: bool, dir: Option<&Path>, command: SessionsCommand) -> Res
             }
         }
         SessionsCommand::Heartbeat { session } => {
-            let updated = kernel_coordination::heartbeat_session(&store, &session)?;
+            let updated = kern_coordination::heartbeat_session(&store, &session)?;
             if json {
                 util::print_json(&updated)?;
             } else {
@@ -674,7 +670,7 @@ fn cmd_sessions(json: bool, dir: Option<&Path>, command: SessionsCommand) -> Res
             }
         }
         SessionsCommand::End { session } => {
-            let ended = kernel_coordination::end_session(&store, &session)?;
+            let ended = kern_coordination::end_session(&store, &session)?;
             if json {
                 util::print_json(&ended)?;
             } else {
@@ -712,7 +708,7 @@ fn cmd_tasks(json: bool, dir: Option<&Path>, command: TasksCommand) -> Result<i3
                 None => None,
             };
             let tasks = store.list_tasks(
-                &kernel_storage::TaskFilter {
+                &kern_storage::TaskFilter {
                     status,
                     owner: owner.clone(),
                     include_terminal: all || status.is_some(),
@@ -775,7 +771,7 @@ fn cmd_tasks(json: bool, dir: Option<&Path>, command: TasksCommand) -> Result<i3
             input.files = files;
             input.dependencies = depends_on;
             input.created_by = session.clone();
-            let creation = kernel_coordination::create_task(
+            let creation = kern_coordination::create_task(
                 &mut store,
                 &input,
                 session.as_deref(),
@@ -813,7 +809,7 @@ fn cmd_tasks(json: bool, dir: Option<&Path>, command: TasksCommand) -> Result<i3
         TasksCommand::Show { task_id } => {
             let task = store
                 .get_task(&task_id)?
-                .ok_or_else(|| KernelError::NotFound(format!("task `{task_id}`")))?;
+                .ok_or_else(|| KernError::NotFound(format!("task `{task_id}`")))?;
             if json {
                 util::print_json(&task)?;
             } else {
@@ -844,7 +840,7 @@ fn cmd_tasks(json: bool, dir: Option<&Path>, command: TasksCommand) -> Result<i3
             }
         }
         TasksCommand::Claim { task_id, session } => {
-            let task = kernel_coordination::claim_task(&store, &task_id, &session)?;
+            let task = kern_coordination::claim_task(&store, &task_id, &session)?;
             if json {
                 util::print_json(&task)?;
             } else {
@@ -852,7 +848,7 @@ fn cmd_tasks(json: bool, dir: Option<&Path>, command: TasksCommand) -> Result<i3
             }
         }
         TasksCommand::Release { task_id, session } => {
-            let task = kernel_coordination::release_task(&store, &task_id, &session)?;
+            let task = kern_coordination::release_task(&store, &task_id, &session)?;
             if json {
                 util::print_json(&task)?;
             } else {
@@ -865,12 +861,8 @@ fn cmd_tasks(json: bool, dir: Option<&Path>, command: TasksCommand) -> Result<i3
             session,
         } => {
             let evidence = redactor.redact(&evidence).text;
-            let task = kernel_coordination::complete_task(
-                &store,
-                &task_id,
-                session.as_deref(),
-                &evidence,
-            )?;
+            let task =
+                kern_coordination::complete_task(&store, &task_id, session.as_deref(), &evidence)?;
             if json {
                 util::print_json(&task)?;
             } else {
@@ -885,7 +877,7 @@ fn cmd_tasks(json: bool, dir: Option<&Path>, command: TasksCommand) -> Result<i3
         } => {
             let status = status.parse::<TaskStatus>()?;
             let note = note.map(|value| redactor.redact(&value).text);
-            let task = kernel_coordination::set_task_status(
+            let task = kern_coordination::set_task_status(
                 &store,
                 &task_id,
                 status,
@@ -919,7 +911,7 @@ fn cmd_tasks(json: bool, dir: Option<&Path>, command: TasksCommand) -> Result<i3
                 )
             };
             let description = description.map(|value| redactor.redact(&value).text);
-            let task = kernel_coordination::update_task(
+            let task = kern_coordination::update_task(
                 &store,
                 &task_id,
                 description.as_deref(),
@@ -937,7 +929,7 @@ fn cmd_tasks(json: bool, dir: Option<&Path>, command: TasksCommand) -> Result<i3
             task_id,
             depends_on,
         } => {
-            let task = kernel_coordination::add_dependency(&store, &task_id, &depends_on)?;
+            let task = kern_coordination::add_dependency(&store, &task_id, &depends_on)?;
             if json {
                 util::print_json(&task)?;
             } else {
@@ -948,7 +940,7 @@ fn cmd_tasks(json: bool, dir: Option<&Path>, command: TasksCommand) -> Result<i3
             task_id,
             depends_on,
         } => {
-            let task = kernel_coordination::remove_dependency(&store, &task_id, &depends_on)?;
+            let task = kern_coordination::remove_dependency(&store, &task_id, &depends_on)?;
             if json {
                 util::print_json(&task)?;
             } else {
@@ -962,8 +954,7 @@ fn cmd_tasks(json: bool, dir: Option<&Path>, command: TasksCommand) -> Result<i3
             note,
         } => {
             let note = redactor.redact(&note).text;
-            let result =
-                kernel_coordination::handoff_task(&mut store, &task_id, &from, &to, &note)?;
+            let result = kern_coordination::handoff_task(&mut store, &task_id, &from, &to, &note)?;
             if json {
                 util::print_json(&result)?;
             } else {
@@ -987,16 +978,16 @@ fn cmd_context(json: bool, dir: Option<&Path>, args: ContextArgs) -> Result<i32>
     let store = util::open_store(&project)?;
     if let Some(session) = &args.session {
         if store.get_session(session)?.is_none() {
-            return Err(KernelError::NotFound(format!("session `{session}`")));
+            return Err(KernError::NotFound(format!("session `{session}`")));
         }
     }
-    let request = kernel_context::ContextRequest {
+    let request = kern_context::ContextRequest {
         query: args.query.unwrap_or_default(),
         max_tokens: args.max_tokens,
         session_id: args.session,
         record_usage: true,
     };
-    let pack = kernel_context::build_context(&store, &config, &request)?;
+    let pack = kern_context::build_context(&store, &config, &request)?;
     if json || args.show_meta {
         util::print_json(&pack)?;
     } else {
@@ -1045,7 +1036,7 @@ fn cmd_knowledge(json: bool, dir: Option<&Path>, command: KnowledgeCommand) -> R
                 Some(value) => Some(value.parse::<Provenance>()?),
                 None => None,
             };
-            let entries = store.list_knowledge(&kernel_storage::KnowledgeFilter {
+            let entries = store.list_knowledge(&kern_storage::KnowledgeFilter {
                 kind,
                 provenance,
                 include_stale: !fresh,
@@ -1113,8 +1104,8 @@ fn cmd_knowledge(json: bool, dir: Option<&Path>, command: KnowledgeCommand) -> R
         } => {
             let kind = kind.parse::<KnowledgeKind>()?;
             let provenance = provenance.parse::<Provenance>()?;
-            let kernels = util::kernels()?;
-            let global = util::load_global(&kernels)?;
+            let kerns = util::kerns()?;
+            let global = util::load_global(&kerns)?;
             let redactor = util::make_redactor(&global)?;
             let title = redactor.redact(title.trim()).text;
             let content = redactor.redact(content.trim()).text;
@@ -1165,7 +1156,7 @@ fn cmd_knowledge(json: bool, dir: Option<&Path>, command: KnowledgeCommand) -> R
         KnowledgeCommand::Show { id } => {
             let entry = store
                 .get_knowledge(&id)?
-                .ok_or_else(|| KernelError::NotFound(format!("knowledge entry `{id}`")))?;
+                .ok_or_else(|| KernError::NotFound(format!("knowledge entry `{id}`")))?;
             if json {
                 util::print_json(&entry)?;
             } else {
@@ -1202,7 +1193,7 @@ fn cmd_knowledge(json: bool, dir: Option<&Path>, command: KnowledgeCommand) -> R
         KnowledgeCommand::Remove { id } => {
             let exists = store.get_knowledge(&id)?.is_some();
             if !exists {
-                return Err(KernelError::NotFound(format!("knowledge entry `{id}`")));
+                return Err(KernError::NotFound(format!("knowledge entry `{id}`")));
             }
             let removed = store.delete_knowledge(&id)?;
             util::audit(
@@ -1223,7 +1214,7 @@ fn cmd_knowledge(json: bool, dir: Option<&Path>, command: KnowledgeCommand) -> R
         KnowledgeCommand::Confirm { id } => {
             let mut entry = store
                 .get_knowledge(&id)?
-                .ok_or_else(|| KernelError::NotFound(format!("knowledge entry `{id}`")))?;
+                .ok_or_else(|| KernError::NotFound(format!("knowledge entry `{id}`")))?;
             if entry.provenance == Provenance::UserConfirmed && !entry.stale {
                 if json {
                     util::print_json(&entry)?;
@@ -1272,7 +1263,7 @@ fn cmd_knowledge(json: bool, dir: Option<&Path>, command: KnowledgeCommand) -> R
 fn cmd_policies(json: bool, dir: Option<&Path>, command: PoliciesCommand) -> Result<i32> {
     let project = util::discover_project(dir)?;
     let config = load_project_config(&project)?;
-    let engine = kernel_policy::PolicyEngine::new(&config.policy)?;
+    let engine = kern_policy::PolicyEngine::new(&config.policy)?;
     let redactor = util::cli_redactor()?;
     match command {
         PoliciesCommand::List => {
@@ -1313,17 +1304,17 @@ fn cmd_policies(json: bool, dir: Option<&Path>, command: PoliciesCommand) -> Res
             let kind = action.parse::<ActionKind>()?;
             let target = match kind {
                 ActionKind::FileWrite | ActionKind::FileDelete => {
-                    kernel_core::action::relativize_to_root(&project.root, &target)
+                    kern_core::action::relativize_to_root(&project.root, &target)
                 }
                 _ => target,
             };
-            let action_obj = kernel_policy::Action::new(kind, target.clone())
+            let action_obj = kern_policy::Action::new(kind, target.clone())
                 .with_session(session.clone().unwrap_or_else(|| "cli".into()));
             let decision = engine.evaluate(&action_obj);
             let outcome = match decision.effect {
-                kernel_policy::Effect::Allow => AuditOutcome::Allow,
-                kernel_policy::Effect::RequireApproval => AuditOutcome::RequireApproval,
-                kernel_policy::Effect::Deny => AuditOutcome::Deny,
+                kern_policy::Effect::Allow => AuditOutcome::Allow,
+                kern_policy::Effect::RequireApproval => AuditOutcome::RequireApproval,
+                kern_policy::Effect::Deny => AuditOutcome::Deny,
             };
             let audit_subject = format!("{}:{}", kind.as_str(), redactor.redact(&target).text);
             let audit_details = redactor.redact_json(&serde_json::to_value(&decision)?);
@@ -1351,16 +1342,16 @@ fn cmd_policies(json: bool, dir: Option<&Path>, command: PoliciesCommand) -> Res
                 println!("Note: advisory unless a blocking harness hook enforces this policy.");
             }
             let code = match decision.effect {
-                kernel_policy::Effect::Allow => 0,
-                kernel_policy::Effect::RequireApproval => 10,
-                kernel_policy::Effect::Deny => 20,
+                kern_policy::Effect::Allow => 0,
+                kern_policy::Effect::RequireApproval => 10,
+                kern_policy::Effect::Deny => 20,
             };
             Ok(code)
         }
     }
 }
 
-fn store_for_audit(project: &ProjectPaths) -> Result<kernel_storage::Store> {
+fn store_for_audit(project: &ProjectPaths) -> Result<kern_storage::Store> {
     util::open_store(project)
 }
 
@@ -1371,9 +1362,9 @@ fn store_for_audit(project: &ProjectPaths) -> Result<kernel_storage::Store> {
 fn cli_lock_resource(resource: &str) -> String {
     let trimmed = resource.trim();
     if trimmed.starts_with("file:") || trimmed.contains(':') {
-        kernel_coordination::lock_resource(trimmed)
+        kern_coordination::lock_resource(trimmed)
     } else {
-        kernel_coordination::file_lock_resource(trimmed)
+        kern_coordination::file_lock_resource(trimmed)
     }
 }
 
@@ -1413,7 +1404,7 @@ fn cmd_locks(json: bool, dir: Option<&Path>, command: LocksCommand) -> Result<i3
         } => {
             let resource = cli_lock_resource(&resource);
             let mode = mode.parse::<LockMode>()?;
-            let lock = kernel_coordination::acquire_lock(
+            let lock = kern_coordination::acquire_lock(
                 &mut store,
                 &config.coordination,
                 &session,
@@ -1441,14 +1432,14 @@ fn cmd_locks(json: bool, dir: Option<&Path>, command: LocksCommand) -> Result<i3
                 (Some(session), _) => session.clone(),
                 (None, true) => "cli".to_string(),
                 (None, false) => {
-                    return Err(KernelError::InvalidInput(
+                    return Err(KernError::InvalidInput(
                         "--session is required unless --force is used".into(),
                     ))
                 }
             };
-            let released = kernel_coordination::release_lock(&store, &actor, &resource, force)?;
+            let released = kern_coordination::release_lock(&store, &actor, &resource, force)?;
             if !released && !force {
-                return Err(KernelError::NotFound(format!(
+                return Err(KernError::NotFound(format!(
                     "no lock on `{resource}` held by session `{actor}`"
                 )));
             }
@@ -1466,7 +1457,7 @@ fn cmd_locks(json: bool, dir: Option<&Path>, command: LocksCommand) -> Result<i3
             ttl,
         } => {
             let resource = cli_lock_resource(&resource);
-            let lock = kernel_coordination::renew_lock(
+            let lock = kern_coordination::renew_lock(
                 &store,
                 &config.coordination,
                 &session,
@@ -1480,7 +1471,7 @@ fn cmd_locks(json: bool, dir: Option<&Path>, command: LocksCommand) -> Result<i3
             }
         }
         LocksCommand::Expire => {
-            let expired = kernel_coordination::expire_locks(&store)?;
+            let expired = kern_coordination::expire_locks(&store)?;
             if json {
                 util::print_json(&json!({ "expired": expired }))?;
             } else {
@@ -1513,7 +1504,7 @@ fn cmd_audit(json: bool, dir: Option<&Path>, command: AuditCommand) -> Result<i3
             subject,
             since,
         } => {
-            let filter = kernel_storage::AuditFilter {
+            let filter = kern_storage::AuditFilter {
                 outcome: parse_audit_outcome(outcome.as_deref())?,
                 action,
                 subject,
@@ -1550,7 +1541,7 @@ fn cmd_audit(json: bool, dir: Option<&Path>, command: AuditCommand) -> Result<i3
         }
         AuditCommand::Prune => {
             let config = load_project_config(&project)?;
-            let report = kernel_audit::prune_by_retention(&store, &config.retention)?;
+            let report = kern_audit::prune_by_retention(&store, &config.retention)?;
             if json {
                 util::print_json(&report)?;
             } else {
@@ -1568,18 +1559,18 @@ fn cmd_audit(json: bool, dir: Option<&Path>, command: AuditCommand) -> Result<i3
             output,
             force,
         } => {
-            let filter = kernel_storage::AuditFilter {
+            let filter = kern_storage::AuditFilter {
                 outcome: parse_audit_outcome(outcome.as_deref())?,
                 action,
                 subject: None,
                 since,
                 limit,
             };
-            let jsonl = kernel_audit::export_jsonl(&store, &filter)?;
+            let jsonl = kern_audit::export_jsonl(&store, &filter)?;
             match output {
                 Some(path) => {
                     if path.exists() && !force {
-                        return Err(KernelError::InvalidInput(format!(
+                        return Err(KernError::InvalidInput(format!(
                             "refusing to overwrite {}; pass --force to replace it",
                             path.display()
                         )));
@@ -1632,7 +1623,7 @@ fn cmd_usage(json: bool, dir: Option<&Path>, command: UsageCommand) -> Result<i3
                 );
                 println!("  Bytes returned:             {}", summary.bytes_returned);
                 println!(
-                    "  KERNEL overhead bytes:      {} (reported separately; not deducted twice)",
+                    "  Kern overhead bytes:      {} (reported separately; not deducted twice)",
                     summary.overhead_bytes
                 );
                 println!(
@@ -1757,7 +1748,7 @@ fn cmd_messages(json: bool, dir: Option<&Path>, command: MessagesCommand) -> Res
         } => {
             let kind = kind.parse::<MessageKind>()?;
             let body = redactor.redact(&body).text;
-            let message = kernel_coordination::send_message(
+            let message = kern_coordination::send_message(
                 &store,
                 &from,
                 to.as_deref(),
@@ -1783,7 +1774,7 @@ fn cmd_messages(json: bool, dir: Option<&Path>, command: MessagesCommand) -> Res
             limit,
         } => {
             if store.get_session(&session)?.is_none() {
-                return Err(KernelError::NotFound(format!("session `{session}`")));
+                return Err(KernError::NotFound(format!("session `{session}`")));
             }
             let messages = store.list_messages(Some(&session), !all, limit)?;
             if json {
@@ -1819,7 +1810,7 @@ fn cmd_messages(json: bool, dir: Option<&Path>, command: MessagesCommand) -> Res
             session,
             message_id,
         } => {
-            let marked = kernel_coordination::mark_read(&store, &message_id, &session)?;
+            let marked = kern_coordination::mark_read(&store, &message_id, &session)?;
             if json {
                 util::print_json(&json!({ "message_id": message_id, "marked_read": marked }))?;
             } else if marked {
@@ -1841,8 +1832,8 @@ fn cmd_checkpoint(json: bool, dir: Option<&Path>, command: CheckpointCommand) ->
     let store = util::open_store(&project)?;
     match command {
         CheckpointCommand::Create { label } => {
-            let options = kernel_project::CheckpointCreateOptions { label };
-            let manifest = kernel_project::create_checkpoint(&project, &store, &options)?;
+            let options = kern_project::CheckpointCreateOptions { label };
+            let manifest = kern_project::create_checkpoint(&project, &store, &options)?;
             util::audit(
                 &store,
                 Some("user"),
@@ -1869,7 +1860,7 @@ fn cmd_checkpoint(json: bool, dir: Option<&Path>, command: CheckpointCommand) ->
             }
         }
         CheckpointCommand::List => {
-            let checkpoints = kernel_project::list_checkpoints(&project)?;
+            let checkpoints = kern_project::list_checkpoints(&project)?;
             if json {
                 util::print_json(&checkpoints)?;
             } else if checkpoints.is_empty() {
@@ -1891,7 +1882,7 @@ fn cmd_checkpoint(json: bool, dir: Option<&Path>, command: CheckpointCommand) ->
             }
         }
         CheckpointCommand::Show { id } => {
-            let manifest = kernel_project::load_checkpoint(&project, &id)?;
+            let manifest = kern_project::load_checkpoint(&project, &id)?;
             if json {
                 util::print_json(&manifest)?;
             } else {
@@ -1927,7 +1918,7 @@ fn cmd_checkpoint(json: bool, dir: Option<&Path>, command: CheckpointCommand) ->
 
 fn cmd_restore(json: bool, dir: Option<&Path>, args: RestoreArgs) -> Result<i32> {
     let project = util::discover_project(dir)?;
-    let preview = kernel_project::preview_restore(&project, &args.checkpoint_id)?;
+    let preview = kern_project::preview_restore(&project, &args.checkpoint_id)?;
     if !args.yes {
         if json {
             util::print_json(&preview)?;
@@ -1941,11 +1932,11 @@ fn cmd_restore(json: bool, dir: Option<&Path>, args: RestoreArgs) -> Result<i32>
                 preview.unchanged_count
             );
             for entry in &preview.entries {
-                if entry.action != kernel_project::RestoreAction::Unchanged {
+                if entry.action != kern_project::RestoreAction::Unchanged {
                     let action = match entry.action {
-                        kernel_project::RestoreAction::Create => "create",
-                        kernel_project::RestoreAction::Overwrite => "overwrite",
-                        kernel_project::RestoreAction::Unchanged => "unchanged",
+                        kern_project::RestoreAction::Create => "create",
+                        kern_project::RestoreAction::Overwrite => "overwrite",
+                        kern_project::RestoreAction::Unchanged => "unchanged",
                     };
                     println!("  {action:<9} {}", entry.path);
                 }
@@ -1961,13 +1952,13 @@ fn cmd_restore(json: bool, dir: Option<&Path>, args: RestoreArgs) -> Result<i32>
         return Ok(0);
     }
     if !preview.missing_snapshot_files.is_empty() {
-        return Err(KernelError::Conflict(format!(
+        return Err(KernError::Conflict(format!(
             "checkpoint {} is missing {} snapshot blob(s); restore refused",
             preview.checkpoint_id,
             preview.missing_snapshot_files.len()
         )));
     }
-    let result = kernel_project::apply_restore(&project, &args.checkpoint_id, &preview)?;
+    let result = kern_project::apply_restore(&project, &args.checkpoint_id, &preview)?;
     let store = util::open_store(&project)?;
     util::audit(
         &store,
@@ -2011,19 +2002,19 @@ struct PluginView {
     version: Option<String>,
     permissions: Vec<String>,
     hooks: Vec<String>,
-    trust: Option<kernel_sdk::PluginTrust>,
+    trust: Option<kern_sdk::PluginTrust>,
     valid: bool,
     error: Option<String>,
 }
 
 fn collect_plugins(project: &ProjectPaths, global: &GlobalConfig) -> Vec<PluginView> {
-    let discovered = kernel_sdk::discover_plugins(&project.plugins_dir);
+    let discovered = kern_sdk::discover_plugins(&project.plugins_dir);
     discovered
         .into_iter()
         .map(|plugin| {
             let (trust, permissions, hooks, name, version) = match &plugin.manifest {
                 Some(manifest) => (
-                    Some(kernel_sdk::evaluate_trust(&global.plugins, manifest)),
+                    Some(kern_sdk::evaluate_trust(&global.plugins, manifest)),
                     manifest.permissions.iter().map(|p| p.to_string()).collect(),
                     manifest.hooks.clone(),
                     Some(manifest.name.clone()),
@@ -2049,8 +2040,8 @@ fn collect_plugins(project: &ProjectPaths, global: &GlobalConfig) -> Vec<PluginV
 
 fn cmd_plugins(json: bool, dir: Option<&Path>, command: PluginsCommand) -> Result<i32> {
     let project = util::discover_project(dir)?;
-    let kernels = util::kernels()?;
-    let global = util::load_global(&kernels)?;
+    let kerns = util::kerns()?;
+    let global = util::load_global(&kerns)?;
     let plugins = collect_plugins(&project, &global);
     let invalid = plugins.iter().filter(|p| !p.valid).count();
     match command {
@@ -2121,15 +2112,15 @@ fn cmd_plugins(json: bool, dir: Option<&Path>, command: PluginsCommand) -> Resul
 
 fn cmd_integrate(json: bool, dir: Option<&Path>, args: IntegrateArgs) -> Result<i32> {
     if args.adapter != "claude-code" {
-        return Err(KernelError::Unsupported(format!(
+        return Err(KernError::Unsupported(format!(
             "integration for `{}` is not implemented; available integrations: claude-code",
             args.adapter
         )));
     }
     let project = util::discover_project(dir)?;
-    let kernel_command = "kernel";
-    let hooks_fragment = kernel_adapter_claude_code::hook_settings_snippet(kernel_command);
-    let mcp_fragment = kernel_adapter_claude_code::mcp_config_snippet(kernel_command);
+    let kern_command = "kern";
+    let hooks_fragment = kern_adapter_claude_code::hook_settings_snippet(kern_command);
+    let mcp_fragment = kern_adapter_claude_code::mcp_config_snippet(kern_command);
 
     if args.print || !args.yes {
         if json {
@@ -2140,7 +2131,7 @@ fn cmd_integrate(json: bool, dir: Option<&Path>, args: IntegrateArgs) -> Result<
                     ".claude/settings.json": hooks_fragment,
                     ".mcp.json": mcp_fragment
                 },
-                "note": "Merge these fragments manually, or re-run with --yes to merge them (existing files are backed up under .kernel/backups/)."
+                "note": "Merge these fragments manually, or re-run with --yes to merge them (existing files are backed up under .kern/backups/)."
             }))?;
         } else {
             println!("# Add to .claude/settings.json (merge into existing \"hooks\"):");
@@ -2149,12 +2140,12 @@ fn cmd_integrate(json: bool, dir: Option<&Path>, args: IntegrateArgs) -> Result<
             println!("# Add to .mcp.json (merge into existing \"mcpServers\"):");
             println!("{}", serde_json::to_string_pretty(&mcp_fragment)?);
             println!();
-            println!("Re-run with --yes to write these files (existing files are backed up under .kernel/backups/).");
+            println!("Re-run with --yes to write these files (existing files are backed up under .kern/backups/).");
         }
         return Ok(0);
     }
 
-    let backup_dir = project.kernel_dir.join("backups").join(format!(
+    let backup_dir = project.kern_dir.join("backups").join(format!(
         "integrate-{}-{}",
         util::backup_stamp(),
         util::unique_suffix()
@@ -2172,13 +2163,13 @@ fn cmd_integrate(json: bool, dir: Option<&Path>, args: IntegrateArgs) -> Result<
         .get("mcpServers")
         .is_some_and(|value| !value.is_object())
     {
-        return Err(KernelError::Config(
+        return Err(KernError::Config(
             "refusing to modify .mcp.json: `mcpServers` exists but is not a JSON object".into(),
         ));
     }
     if let Some(existing_hooks) = hooks_json.get("hooks") {
         let Some(hooks_map) = existing_hooks.as_object() else {
-            return Err(KernelError::Config(
+            return Err(KernError::Config(
                 "refusing to modify .claude/settings.json: `hooks` exists but is not a JSON object"
                     .into(),
             ));
@@ -2187,7 +2178,7 @@ fn cmd_integrate(json: bool, dir: Option<&Path>, args: IntegrateArgs) -> Result<
             for event in fragment_hooks.keys() {
                 if let Some(existing_event) = hooks_map.get(event) {
                     if !existing_event.is_array() {
-                        return Err(KernelError::Config(format!(
+                        return Err(KernError::Config(format!(
                             "refusing to modify .claude/settings.json: `hooks.{event}` exists but is not a JSON array"
                         )));
                     }
@@ -2198,14 +2189,14 @@ fn cmd_integrate(json: bool, dir: Option<&Path>, args: IntegrateArgs) -> Result<
 
     // --- .mcp.json ---
     let mcp_servers = ensure_object(&mut mcp_json, "mcpServers", ".mcp.json")?;
-    if mcp_servers.contains_key("kernel") {
-        actions.push(".mcp.json: kept existing mcpServers.kernel entry".into());
+    if mcp_servers.contains_key("kern") {
+        actions.push(".mcp.json: kept existing mcpServers.kern entry".into());
     } else {
-        let entry = mcp_fragment["mcpServers"]["kernel"].clone();
-        mcp_servers.insert("kernel".into(), entry);
+        let entry = mcp_fragment["mcpServers"]["kern"].clone();
+        mcp_servers.insert("kern".into(), entry);
         backup_file(&mcp_path, &project.root, &backup_dir, &mut backups)?;
         write_json_pretty(&mcp_path, &mcp_json)?;
-        actions.push(".mcp.json: added mcpServers.kernel".into());
+        actions.push(".mcp.json: added mcpServers.kern".into());
     }
 
     // --- .claude/settings.json ---
@@ -2231,7 +2222,7 @@ fn cmd_integrate(json: bool, dir: Option<&Path>, args: IntegrateArgs) -> Result<
             });
             if already {
                 actions.push(format!(
-                    ".claude/settings.json: kept existing {event} KERNEL hook"
+                    ".claude/settings.json: kept existing {event} Kern hook"
                 ));
                 continue;
             }
@@ -2281,7 +2272,7 @@ fn cmd_integrate(json: bool, dir: Option<&Path>, args: IntegrateArgs) -> Result<
         if !backups.is_empty() {
             println!("Backups written under {}", backup_dir.display());
         }
-        println!("Review the files and restart your harness; run `kernel doctor` afterwards.");
+        println!("Review the files and restart your harness; run `kern doctor` afterwards.");
     }
     Ok(0)
 }
@@ -2295,13 +2286,13 @@ fn read_json_object_or_empty(path: &Path) -> Result<Value> {
         return Ok(json!({}));
     }
     let value: Value = serde_json::from_str(&text).map_err(|err| {
-        KernelError::Config(format!(
+        KernError::Config(format!(
             "refusing to modify {}: invalid JSON ({err})",
             path.display()
         ))
     })?;
     if !value.is_object() {
-        return Err(KernelError::Config(format!(
+        return Err(KernError::Config(format!(
             "refusing to modify {}: top-level JSON value is not an object",
             path.display()
         )));
@@ -2317,7 +2308,7 @@ fn ensure_object<'a>(
     match value.get(key) {
         Some(Value::Object(_)) => {}
         Some(_) => {
-            return Err(KernelError::Config(format!(
+            return Err(KernError::Config(format!(
                 "refusing to modify {file_label}: `{key}` exists but is not a JSON object"
             )))
         }
@@ -2336,7 +2327,7 @@ fn ensure_array<'a>(
     match object.get(key) {
         Some(Value::Array(_)) => {}
         Some(_) => {
-            return Err(KernelError::Config(format!(
+            return Err(KernError::Config(format!(
                 "refusing to modify {file_label}: `{key}` exists but is not a JSON array"
             )))
         }
@@ -2389,7 +2380,7 @@ fn write_json_pretty(path: &Path, value: &Value) -> Result<()> {
     fs::write(&tmp, text)?;
     if let Err(err) = fs::rename(&tmp, path) {
         let _ = fs::remove_file(&tmp);
-        return Err(KernelError::Io(err));
+        return Err(KernError::Io(err));
     }
     Ok(())
 }

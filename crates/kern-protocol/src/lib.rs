@@ -1,6 +1,6 @@
-﻿//! Versioned Universal Hook Protocol (UHP) for KERNEL.
+﻿//! Versioned Universal Hook Protocol (UHP) for Kern.
 //!
-//! KERNEL normalizes lifecycle events from heterogeneous agent harnesses into
+//! Kern normalizes lifecycle events from heterogeneous agent harnesses into
 //! a single versioned [`EventEnvelope`] whose schema version is
 //! [`EVENT_SCHEMA_VERSION`] (`"1.0"`). Harness adapters translate their native
 //! hook payloads into [`EventKind`] values, and the policy layer maps tool
@@ -15,11 +15,11 @@
 //!
 //! - Adapter manifests record only capabilities that were verified against
 //!   official documentation or directly observed runtime behavior. All built-in
-//!   manifests keep `runtime_tested = false` until the KERNEL adapter itself
+//!   manifests keep `runtime_tested = false` until the Kern adapter itself
 //!   has been exercised end to end.
 //! - [`Support::Partial`] and [`Support::Unknown`] are distinct: partial means
 //!   a documented mechanism covers only part of the behavior or carries
-//!   caveats in `notes`; unknown means KERNEL has no verified evidence.
+//!   caveats in `notes`; unknown means Kern has no verified evidence.
 //! - Unsupported capabilities degrade gracefully. Callers must consult the
 //!   manifest before relying on blocking, input modification, context
 //!   injection or transcript access, and must never present a cooperative

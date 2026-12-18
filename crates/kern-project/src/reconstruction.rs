@@ -10,11 +10,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-use kernel_core::config::ProjectConfig;
-use kernel_core::models::NewKnowledge;
-use kernel_core::paths::ProjectPaths;
-use kernel_core::provenance::{KnowledgeKind, Provenance};
-use kernel_security::Redactor;
+use kern_core::config::ProjectConfig;
+use kern_core::models::NewKnowledge;
+use kern_core::paths::ProjectPaths;
+use kern_core::provenance::{KnowledgeKind, Provenance};
+use kern_security::Redactor;
 
 use crate::gitinfo::{read_git_summary, GitSummary};
 use crate::scan::ScannedFile;
@@ -97,7 +97,7 @@ fn unreadable_manifest(rel: &str, reason: &str) -> NewKnowledge {
         title: format!("Unreadable manifest {rel}"),
         content: format!(
             "{rel} exists in the project but could not be parsed: {reason}. \
-             KERNEL does not guess or fabricate manifest contents."
+             Kern does not guess or fabricate manifest contents."
         ),
         provenance: Provenance::Unknown,
         source: Some(rel.to_string()),
@@ -253,7 +253,7 @@ pub fn derive_global_knowledge_with(
             KnowledgeKind::Identity,
             "Project identity",
             identity_lines.join("\n"),
-            "kernel init",
+            "kern init",
         )
         .with_tags([GLOBAL_TAG, "identity"]),
     );
@@ -265,7 +265,7 @@ pub fn derive_global_knowledge_with(
         None => entries.push(unknown_gap(
             "Git history unavailable",
             "No .git metadata was found at the project root, so branch, HEAD and commit history are unknown. \
-             KERNEL does not reconstruct or invent Git history.",
+             Kern does not reconstruct or invent Git history.",
         )),
     }
 
@@ -327,7 +327,7 @@ pub fn derive_global_knowledge_with(
         entries.push(unknown_gap(
             "No project documentation found",
             "No documentation files (README, docs/, CHANGELOG, CONTRIBUTING, LICENSE) were found among indexed files. \
-             Project intent and conventions are unknown; KERNEL does not invent them.",
+             Project intent and conventions are unknown; Kern does not invent them.",
         ));
     } else {
         let mut lines: Vec<String> = docs
@@ -368,7 +368,7 @@ pub fn derive_global_knowledge_with(
                 KnowledgeKind::Fact,
                 "No existing agent configuration files detected",
                 "No recognized agent configuration files or rule directories were found at the project root. \
-                 KERNEL relies on its own project files.",
+                 Kern relies on its own project files.",
                 "filesystem scan",
             )
             .with_tags([GLOBAL_TAG, "agents"]),
@@ -407,7 +407,7 @@ pub fn derive_global_knowledge_with(
         entries.push(unknown_gap(
             "No dependency manifest detected",
             "No recognized dependency manifest (such as Cargo.toml, package.json, pyproject.toml, go.mod, or requirements.txt) was found among indexed files. \
-             Dependencies and build tooling are unknown; KERNEL does not guess them.",
+             Dependencies and build tooling are unknown; Kern does not guess them.",
         ));
     }
 
@@ -483,7 +483,7 @@ fn test_signal_entries(scanned: &[ScannedFile]) -> Vec<NewKnowledge> {
         return vec![unknown_gap(
             "No automated tests detected",
             "No test files, test directories, or test framework markers were observed among indexed files. \
-             KERNEL does not assume that automated tests exist.",
+             Kern does not assume that automated tests exist.",
         )];
     }
 
@@ -1467,7 +1467,7 @@ fn pom_manifest(rel: &str) -> Vec<NewKnowledge> {
         format!("Maven build file present ({rel})"),
         format!(
             "{rel} is a Maven project object model file. \
-             Dependencies and plugins are not parsed by KERNEL; this entry records only the file's presence."
+             Dependencies and plugins are not parsed by Kern; this entry records only the file's presence."
         ),
         rel,
     )
@@ -1478,7 +1478,7 @@ fn pom_manifest(rel: &str) -> Vec<NewKnowledge> {
 mod tests {
     use super::*;
     use crate::scan::{scan_project, ScannedFile};
-    use kernel_core::paths::ProjectPaths;
+    use kern_core::paths::ProjectPaths;
     use tempfile::tempdir;
 
     fn write(root: &Path, rel: &str, contents: &str) {

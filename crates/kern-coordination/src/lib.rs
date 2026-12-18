@@ -2,7 +2,7 @@
 //! messaging and duplicate work detection.
 //!
 //! This crate is the high-level coordination layer over
-//! [`kernel_storage::Store`]. Every mutating operation delegates persistence
+//! [`kern_storage::Store`]. Every mutating operation delegates persistence
 //! to the store and appends a structured audit record for observable state
 //! changes. Advisory checks (duplicate titles, overlapping files, lock
 //! conflicts) are surfaced deterministically so hooks and CLI commands do not
@@ -32,15 +32,15 @@ use std::collections::{BTreeSet, HashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use kernel_core::action::normalize_rel_path;
-use kernel_core::config::CoordinationSection;
-use kernel_core::ids::{now_rfc3339, timestamp_after_seconds};
-use kernel_core::models::{
+use kern_core::action::normalize_rel_path;
+use kern_core::config::CoordinationSection;
+use kern_core::ids::{now_rfc3339, timestamp_after_seconds};
+use kern_core::models::{
     AuditOutcome, FailureRecord, Lock, LockMode, Message, MessageKind, NewAudit, NewSession,
     NewTask, Session, SessionStatus, Task, TaskPriority, TaskStatus,
 };
-use kernel_core::{KernelError, Result};
-use kernel_storage::{Store, TaskFilter};
+use kern_core::{KernError, Result};
+use kern_storage::{Store, TaskFilter};
 
 /// Upper bound on rows fetched for coordination scans and pairwise conflict
 /// detection. This is intentionally generous: a single project is not expected
@@ -87,7 +87,7 @@ pub struct TaskConflict {
     pub shared_files: Vec<String>,
 }
 
-/// Operational coordination snapshot used by `kernel doctor` and status views.
+/// Operational coordination snapshot used by `kern doctor` and status views.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CoordinationHealth {
     /// Number of sessions currently marked active.
@@ -112,13 +112,13 @@ pub struct CoordinationHealth {
 fn require_session(store: &Store, session_id: &str) -> Result<Session> {
     store
         .get_session(session_id)?
-        .ok_or_else(|| KernelError::NotFound(format!("session `{session_id}`")))
+        .ok_or_else(|| KernError::NotFound(format!("session `{session_id}`")))
 }
 
 fn require_active_session(store: &Store, session_id: &str) -> Result<Session> {
     let session = require_session(store, session_id)?;
     if session.status != SessionStatus::Active {
-        return Err(KernelError::Conflict(format!(
+        return Err(KernError::Conflict(format!(
             "session `{session_id}` is ended"
         )));
     }
@@ -128,7 +128,7 @@ fn require_active_session(store: &Store, session_id: &str) -> Result<Session> {
 fn require_task(store: &Store, task_id: &str) -> Result<Task> {
     store
         .get_task(task_id)?
-        .ok_or_else(|| KernelError::NotFound(format!("task `{task_id}`")))
+        .ok_or_else(|| KernError::NotFound(format!("task `{task_id}`")))
 }
 
 fn validate_actor(store: &Store, actor_session: Option<&str>) -> Result<()> {
@@ -173,7 +173,7 @@ fn record_info(
 /// * When `actor_session` is supplied it must exist; it becomes `created_by`
 ///   when the input does not already name a creator.
 /// * If an active (non-terminal) task with the same normalized title exists,
-///   creation fails with [`KernelError::Conflict`] unless `allow_duplicate` is
+///   creation fails with [`KernError::Conflict`] unless `allow_duplicate` is
 ///   `true`.
 /// * Active tasks sharing any declared file are returned in `overlaps` and
 ///   flagged with a warning in the `task.create` audit record. Overlaps never
@@ -188,7 +188,7 @@ pub fn create_task(
 
     if !allow_duplicate {
         if let Some(existing) = store.find_active_by_title(&input.title)? {
-            return Err(KernelError::Conflict(format!(
+            return Err(KernError::Conflict(format!(
                 "an active task with the same title already exists: {} ({})",
                 existing.id, existing.status
             )));
@@ -239,14 +239,14 @@ pub fn handoff_task(
     require_session(store, from_session)?;
     let target = require_session(store, to_session)?;
     if from_session == to_session {
-        return Err(KernelError::InvalidInput(
+        return Err(KernError::InvalidInput(
             "handoff source and target sessions must differ".into(),
         ));
     }
 
     let task = require_task(store, task_id)?;
     if task.status.is_terminal() {
-        return Err(KernelError::Conflict(format!(
+        return Err(KernError::Conflict(format!(
             "task `{task_id}` is {} and cannot be handed off",
             task.status
         )));
@@ -254,18 +254,18 @@ pub fn handoff_task(
     match task.owner_session.as_deref() {
         Some(owner) if owner == from_session => {}
         Some(owner) => {
-            return Err(KernelError::Conflict(format!(
+            return Err(KernError::Conflict(format!(
                 "task `{task_id}` is owned by session `{owner}`, not `{from_session}`"
             )));
         }
         None => {
-            return Err(KernelError::Conflict(format!(
+            return Err(KernError::Conflict(format!(
                 "task `{task_id}` is not owned by session `{from_session}`"
             )));
         }
     }
     if target.status != SessionStatus::Active {
-        return Err(KernelError::Conflict("target session is ended".into()));
+        return Err(KernError::Conflict("target session is ended".into()));
     }
 
     let body = if note.trim().is_empty() {
@@ -473,18 +473,18 @@ pub fn register_session(store: &Store, input: &NewSession) -> Result<Session> {
 
 /// Refresh a session's heartbeat timestamp.
 ///
-/// Fails with [`KernelError::NotFound`] when the session does not exist and
-/// [`KernelError::Conflict`] when it has ended. Heartbeats are intentionally
+/// Fails with [`KernError::NotFound`] when the session does not exist and
+/// [`KernError::Conflict`] when it has ended. Heartbeats are intentionally
 /// not audited to keep the audit trail focused on lifecycle transitions.
 pub fn heartbeat_session(store: &Store, session_id: &str) -> Result<Session> {
     let session = require_session(store, session_id)?;
     if session.status != SessionStatus::Active {
-        return Err(KernelError::Conflict(format!(
+        return Err(KernError::Conflict(format!(
             "session `{session_id}` is ended"
         )));
     }
     if !store.touch_session(session_id)? {
-        return Err(KernelError::Conflict(format!(
+        return Err(KernError::Conflict(format!(
             "session `{session_id}` is not active"
         )));
     }
@@ -552,7 +552,7 @@ pub fn acquire_lock(
     require_active_session(store, session_id)?;
     let resource = lock_resource(resource);
     if resource.is_empty() || resource == "file:" {
-        return Err(KernelError::InvalidInput(
+        return Err(KernError::InvalidInput(
             "lock resource must not be empty".into(),
         ));
     }
@@ -575,7 +575,7 @@ pub fn acquire_lock(
             Ok(lock)
         }
         Err(err) => {
-            if matches!(err, KernelError::Conflict(_)) {
+            if matches!(err, KernError::Conflict(_)) {
                 // Denials are useful history, but the original conflict must
                 // still reach the caller even if this best-effort write fails.
                 let _ = record_audit(
@@ -815,7 +815,7 @@ pub fn detect_task_conflicts(store: &Store) -> Result<Vec<TaskConflict>> {
     Ok(conflicts)
 }
 
-/// Build a coordination health snapshot for `kernel doctor` and status views.
+/// Build a coordination health snapshot for `kern doctor` and status views.
 ///
 /// * `stale_sessions`: active sessions whose `last_seen_at` is older than
 ///   `config.session_stale_seconds`.
@@ -879,7 +879,7 @@ pub fn coordination_health(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernel_storage::AuditFilter;
+    use kern_storage::AuditFilter;
 
     fn mem() -> Store {
         Store::open_in_memory().expect("open in-memory store")
@@ -895,7 +895,7 @@ mod tests {
         input
     }
 
-    fn audits_for(store: &Store, action: &str) -> Vec<kernel_core::models::AuditRecord> {
+    fn audits_for(store: &Store, action: &str) -> Vec<kern_core::models::AuditRecord> {
         let filter = AuditFilter {
             action: Some(action.to_string()),
             limit: 500,
@@ -915,7 +915,7 @@ mod tests {
 
         let err = create_task(&mut store, &input, None, false).unwrap_err();
         match err {
-            KernelError::Conflict(message) => {
+            KernError::Conflict(message) => {
                 assert!(
                     message.contains(&format!(
                         "an active task with the same title already exists: {} (open)",
@@ -930,7 +930,7 @@ mod tests {
         // Normalized titles (case and whitespace) also count as duplicates.
         let err =
             create_task(&mut store, &NewTask::new("  fix   LOGIN bug "), None, false).unwrap_err();
-        assert!(matches!(err, KernelError::Conflict(_)));
+        assert!(matches!(err, KernError::Conflict(_)));
 
         let allowed = create_task(&mut store, &input, None, true).unwrap();
         assert_ne!(allowed.task.id, first.task.id);
@@ -996,7 +996,7 @@ mod tests {
             Some("ses_missing"),
             false,
         );
-        assert!(matches!(missing, Err(KernelError::NotFound(_))));
+        assert!(matches!(missing, Err(KernError::NotFound(_))));
         assert!(store.get_task("ses_missing").unwrap().is_none());
         assert_eq!(audits_for(&store, "task.create").len(), 2);
     }
@@ -1103,21 +1103,21 @@ mod tests {
         // Unknown sessions and self-handoff are rejected.
         assert!(matches!(
             handoff_task(&mut store, &task.id, &a.id, "ses_missing", "note"),
-            Err(KernelError::NotFound(_))
+            Err(KernError::NotFound(_))
         ));
         assert!(matches!(
             handoff_task(&mut store, &task.id, "ses_missing", &b.id, "note"),
-            Err(KernelError::NotFound(_))
+            Err(KernError::NotFound(_))
         ));
         assert!(matches!(
             handoff_task(&mut store, &task.id, &a.id, &a.id, "note"),
-            Err(KernelError::InvalidInput(_))
+            Err(KernError::InvalidInput(_))
         ));
 
         // Unowned tasks cannot be handed off.
         assert!(matches!(
             handoff_task(&mut store, &task.id, &a.id, &b.id, "note"),
-            Err(KernelError::Conflict(_))
+            Err(KernError::Conflict(_))
         ));
 
         claim_task(&store, &task.id, &a.id).unwrap();
@@ -1125,13 +1125,13 @@ mod tests {
         // Non-owner cannot hand off.
         assert!(matches!(
             handoff_task(&mut store, &task.id, &b.id, &a.id, "note"),
-            Err(KernelError::Conflict(_))
+            Err(KernError::Conflict(_))
         ));
 
         // Ended target session is rejected without releasing ownership.
         end_session(&store, &ended.id).unwrap();
         let err = handoff_task(&mut store, &task.id, &a.id, &ended.id, "note").unwrap_err();
-        assert!(matches!(err, KernelError::Conflict(_)));
+        assert!(matches!(err, KernError::Conflict(_)));
         assert!(err.to_string().contains("target session is ended"));
         let still = store.get_task(&task.id).unwrap().unwrap();
         assert_eq!(still.owner_session.as_deref(), Some(a.id.as_str()));
@@ -1140,7 +1140,7 @@ mod tests {
         complete_task(&store, &task.id, Some(&a.id), "verified").unwrap();
         assert!(matches!(
             handoff_task(&mut store, &task.id, &a.id, &b.id, "note"),
-            Err(KernelError::Conflict(_))
+            Err(KernError::Conflict(_))
         ));
 
         // No handoff succeeded, so no handoff audit records exist.
@@ -1160,23 +1160,23 @@ mod tests {
 
         assert!(matches!(
             claim_task(&store, &task_id, "ses_missing"),
-            Err(KernelError::NotFound(_))
+            Err(KernError::NotFound(_))
         ));
         let claimed = claim_task(&store, &task_id, &a.id).unwrap();
         assert_eq!(claimed.status, TaskStatus::InProgress);
         assert_eq!(claimed.owner_session.as_deref(), Some(a.id.as_str()));
         assert!(matches!(
             claim_task(&store, &task_id, &b.id),
-            Err(KernelError::Conflict(_))
+            Err(KernError::Conflict(_))
         ));
 
         assert!(matches!(
             release_task(&store, &task_id, "ses_missing"),
-            Err(KernelError::NotFound(_))
+            Err(KernError::NotFound(_))
         ));
         assert!(matches!(
             release_task(&store, &task_id, &b.id),
-            Err(KernelError::Conflict(_))
+            Err(KernError::Conflict(_))
         ));
         let released = release_task(&store, &task_id, &a.id).unwrap();
         assert_eq!(released.status, TaskStatus::Open);
@@ -1193,7 +1193,7 @@ mod tests {
                 None,
                 Some("ses_missing")
             ),
-            Err(KernelError::NotFound(_))
+            Err(KernError::NotFound(_))
         ));
         let updated = update_task(
             &store,
@@ -1223,7 +1223,7 @@ mod tests {
                 Some("ses_missing"),
                 None
             ),
-            Err(KernelError::NotFound(_))
+            Err(KernError::NotFound(_))
         ));
         let blocked = set_task_status(
             &store,
@@ -1242,7 +1242,7 @@ mod tests {
         let secret_evidence = "cargo test passed token=super-secret-value";
         assert!(matches!(
             complete_task(&store, &task_id, Some("ses_missing"), secret_evidence),
-            Err(KernelError::NotFound(_))
+            Err(KernError::NotFound(_))
         ));
         let done = complete_task(&store, &task_id, Some(&a.id), secret_evidence).unwrap();
         assert_eq!(done.status, TaskStatus::Done);
@@ -1310,7 +1310,7 @@ mod tests {
 
         assert!(matches!(
             heartbeat_session(&store, "ses_missing"),
-            Err(KernelError::NotFound(_))
+            Err(KernError::NotFound(_))
         ));
         let beat = heartbeat_session(&store, &session.id).unwrap();
         assert_eq!(beat.id, session.id);
@@ -1331,11 +1331,11 @@ mod tests {
 
         assert!(matches!(
             heartbeat_session(&store, &session.id),
-            Err(KernelError::Conflict(_))
+            Err(KernError::Conflict(_))
         ));
         assert!(matches!(
             end_session(&store, "ses_missing"),
-            Err(KernelError::NotFound(_))
+            Err(KernError::NotFound(_))
         ));
     }
 
@@ -1371,7 +1371,7 @@ mod tests {
                 None,
                 None,
             ),
-            Err(KernelError::NotFound(_))
+            Err(KernError::NotFound(_))
         ));
 
         // File paths normalize to the same resource regardless of separators.
@@ -1411,7 +1411,7 @@ mod tests {
             Some(60),
         )
         .unwrap_err();
-        assert!(matches!(conflict, KernelError::Conflict(_)));
+        assert!(matches!(conflict, KernError::Conflict(_)));
         let acquire_audits = audits_for(&store, "lock.acquire");
         assert_eq!(acquire_audits.len(), 2);
         let denial = acquire_audits
@@ -1488,7 +1488,7 @@ mod tests {
                 None,
                 None,
             ),
-            Err(KernelError::Conflict(_))
+            Err(KernError::Conflict(_))
         ));
 
         // Empty resource is rejected before touching storage.
@@ -1502,7 +1502,7 @@ mod tests {
                 None,
                 None,
             ),
-            Err(KernelError::InvalidInput(_))
+            Err(KernError::InvalidInput(_))
         ));
     }
 
@@ -1568,11 +1568,11 @@ mod tests {
 
         assert!(matches!(
             mark_read(&store, &dm.id, "ses_missing"),
-            Err(KernelError::NotFound(_))
+            Err(KernError::NotFound(_))
         ));
         assert!(matches!(
             mark_read(&store, &dm.id, &a.id),
-            Err(KernelError::Conflict(_))
+            Err(KernError::Conflict(_))
         ));
         assert!(mark_read(&store, &dm.id, &b.id).unwrap());
         assert!(!mark_read(&store, &dm.id, &b.id).unwrap());
@@ -1590,12 +1590,12 @@ mod tests {
 
         assert!(matches!(
             report_failure(&store, "cargo test", "boom", Some("ses_missing")),
-            Err(KernelError::NotFound(_))
+            Err(KernError::NotFound(_))
         ));
 
         let first = report_failure(
             &store,
-            "cargo test -p kernel-core",
+            "cargo test -p kern-core",
             "error at line 10\nassertion failed at line 10",
             Some(&a.id),
         )
@@ -1605,7 +1605,7 @@ mod tests {
 
         let second = report_failure(
             &store,
-            "cargo   test -p kernel-core",
+            "cargo   test -p kern-core",
             "error at line 22\nassertion failed at line 47",
             Some(&b.id),
         )

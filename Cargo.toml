@@ -1,20 +1,20 @@
 ﻿[workspace]
 resolver = "2"
 members = [
-    "crates/kernel-core",
-    "crates/kernel-storage",
-    "crates/kernel-protocol",
-    "crates/kernel-security",
-    "crates/kernel-policy",
-    "crates/kernel-sdk",
-    "crates/kernel-audit",
-    "crates/kernel-project",
-    "crates/kernel-context",
-    "crates/kernel-coordination",
-    "crates/kernel-doctor",
-    "crates/kernel-mcp",
-    "crates/kernel-cli",
-    "crates/adapters/kernel-adapter-claude-code",
+    "crates/kern-core",
+    "crates/kern-storage",
+    "crates/kern-protocol",
+    "crates/kern-security",
+    "crates/kern-policy",
+    "crates/kern-sdk",
+    "crates/kern-audit",
+    "crates/kern-project",
+    "crates/kern-context",
+    "crates/kern-coordination",
+    "crates/kern-doctor",
+    "crates/kern-mcp",
+    "crates/kern-cli",
+    "crates/adapters/kern-adapter-claude-code",
 ]
 
 [workspace.package]
@@ -22,7 +22,7 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/thepinkpolo/kern"
-authors = ["KERNEL contributors"]
+authors = ["Kern contributors"]
 rust-version = "1.89"
 
 [workspace.dependencies]

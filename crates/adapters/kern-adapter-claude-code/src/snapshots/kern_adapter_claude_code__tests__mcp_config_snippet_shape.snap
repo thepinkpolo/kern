@@ -1,14 +1,14 @@
 ---
-source: crates/adapters/kernel-adapter-claude-code/src/lib.rs
-expression: "mcp_config_snippet(\"kernel\")"
+source: crates/adapters/kern-adapter-claude-code/src/lib.rs
+expression: "mcp_config_snippet(\"kern\")"
 ---
 {
   "mcpServers": {
-    "kernel": {
+    "kern": {
       "args": [
         "mcp"
       ],
-      "command": "kernel",
+      "command": "kern",
       "type": "stdio"
     }
   }

@@ -2,11 +2,11 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 
-use crate::{KernelError, Result};
+use crate::{KernError, Result};
 
 /// How a piece of project knowledge was obtained.
 ///
-/// KERNEL never blurs the line between what is directly observable, what was
+/// Kern never blurs the line between what is directly observable, what was
 /// inferred by analysis, and what was imported from untrusted material.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -70,7 +70,7 @@ impl fmt::Display for Provenance {
 }
 
 impl FromStr for Provenance {
-    type Err = KernelError;
+    type Err = KernError;
 
     fn from_str(value: &str) -> Result<Self> {
         match value.trim().to_ascii_lowercase().replace('-', "_").as_str() {
@@ -79,7 +79,7 @@ impl FromStr for Provenance {
             "user_confirmed" | "confirmed" => Ok(Provenance::UserConfirmed),
             "unknown" => Ok(Provenance::Unknown),
             "imported_untrusted" | "untrusted" | "imported" => Ok(Provenance::ImportedUntrusted),
-            other => Err(KernelError::InvalidInput(format!(
+            other => Err(KernError::InvalidInput(format!(
                 "unknown provenance `{other}`"
             ))),
         }
@@ -164,7 +164,7 @@ impl fmt::Display for KnowledgeKind {
 }
 
 impl FromStr for KnowledgeKind {
-    type Err = KernelError;
+    type Err = KernError;
 
     fn from_str(value: &str) -> Result<Self> {
         match value.trim().to_ascii_lowercase().replace('-', "_").as_str() {
@@ -180,7 +180,7 @@ impl FromStr for KnowledgeKind {
             "status" => Ok(KnowledgeKind::Status),
             "fact" => Ok(KnowledgeKind::Fact),
             "unknown" => Ok(KnowledgeKind::Unknown),
-            other => Err(KernelError::InvalidInput(format!(
+            other => Err(KernError::InvalidInput(format!(
                 "unknown knowledge kind `{other}`"
             ))),
         }

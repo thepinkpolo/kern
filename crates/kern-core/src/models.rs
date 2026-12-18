@@ -1,10 +1,10 @@
-//! Domain models persisted by `kernel-storage`.
+//! Domain models persisted by `kern-storage`.
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 
-use crate::error::{KernelError, Result};
+use crate::error::{KernError, Result};
 use crate::provenance::{KnowledgeKind, Provenance};
 
 /// A single piece of persistent project knowledge.
@@ -191,13 +191,13 @@ impl fmt::Display for SessionStatus {
 }
 
 impl FromStr for SessionStatus {
-    type Err = KernelError;
+    type Err = KernError;
 
     fn from_str(value: &str) -> Result<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "active" => Ok(SessionStatus::Active),
             "ended" => Ok(SessionStatus::Ended),
-            other => Err(KernelError::InvalidInput(format!(
+            other => Err(KernError::InvalidInput(format!(
                 "unknown session status `{other}`"
             ))),
         }
@@ -284,7 +284,7 @@ impl fmt::Display for TaskStatus {
 }
 
 impl FromStr for TaskStatus {
-    type Err = KernelError;
+    type Err = KernError;
 
     fn from_str(value: &str) -> Result<Self> {
         match value.trim().to_ascii_lowercase().replace('-', "_").as_str() {
@@ -293,7 +293,7 @@ impl FromStr for TaskStatus {
             "blocked" => Ok(TaskStatus::Blocked),
             "done" | "completed" => Ok(TaskStatus::Done),
             "abandoned" | "cancelled" | "canceled" => Ok(TaskStatus::Abandoned),
-            other => Err(KernelError::InvalidInput(format!(
+            other => Err(KernError::InvalidInput(format!(
                 "unknown task status `{other}`"
             ))),
         }
@@ -327,7 +327,7 @@ impl fmt::Display for TaskPriority {
 }
 
 impl FromStr for TaskPriority {
-    type Err = KernelError;
+    type Err = KernError;
 
     fn from_str(value: &str) -> Result<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
@@ -335,7 +335,7 @@ impl FromStr for TaskPriority {
             "normal" | "medium" => Ok(TaskPriority::Normal),
             "high" => Ok(TaskPriority::High),
             "urgent" | "critical" => Ok(TaskPriority::Urgent),
-            other => Err(KernelError::InvalidInput(format!(
+            other => Err(KernError::InvalidInput(format!(
                 "unknown task priority `{other}`"
             ))),
         }
@@ -408,13 +408,13 @@ impl fmt::Display for LockMode {
 }
 
 impl FromStr for LockMode {
-    type Err = KernelError;
+    type Err = KernError;
 
     fn from_str(value: &str) -> Result<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "shared" | "read" => Ok(LockMode::Shared),
             "exclusive" | "write" => Ok(LockMode::Exclusive),
-            other => Err(KernelError::InvalidInput(format!(
+            other => Err(KernError::InvalidInput(format!(
                 "unknown lock mode `{other}`"
             ))),
         }
@@ -463,7 +463,7 @@ impl fmt::Display for MessageKind {
 }
 
 impl FromStr for MessageKind {
-    type Err = KernelError;
+    type Err = KernError;
 
     fn from_str(value: &str) -> Result<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
@@ -472,7 +472,7 @@ impl FromStr for MessageKind {
             "handoff" => Ok(MessageKind::Handoff),
             "status" => Ok(MessageKind::Status),
             "question" => Ok(MessageKind::Question),
-            other => Err(KernelError::InvalidInput(format!(
+            other => Err(KernError::InvalidInput(format!(
                 "unknown message kind `{other}`"
             ))),
         }
@@ -521,7 +521,7 @@ impl fmt::Display for AuditOutcome {
 }
 
 impl FromStr for AuditOutcome {
-    type Err = KernelError;
+    type Err = KernError;
 
     fn from_str(value: &str) -> Result<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
@@ -530,7 +530,7 @@ impl FromStr for AuditOutcome {
             "require_approval" | "approval" => Ok(AuditOutcome::RequireApproval),
             "info" => Ok(AuditOutcome::Info),
             "error" => Ok(AuditOutcome::Error),
-            other => Err(KernelError::InvalidInput(format!(
+            other => Err(KernError::InvalidInput(format!(
                 "unknown audit outcome `{other}`"
             ))),
         }
@@ -585,7 +585,7 @@ pub struct UsageEvent {
     /// Estimated tokens avoided by retrieval/optimization. Always an estimate.
     pub estimated_tokens_saved: Option<i64>,
     pub bytes_returned: i64,
-    /// KERNEL's own overhead (context header, instructions) in bytes.
+    /// Kern's own overhead (context header, instructions) in bytes.
     pub overhead_bytes: i64,
     pub details: serde_json::Value,
 }
@@ -609,7 +609,7 @@ pub struct UsageSummary {
     pub bytes_returned: i64,
     pub overhead_bytes: i64,
     /// Sum of per-event estimated savings, where each estimate is already net
-    /// of KERNEL's framing overhead (see `ContextPack::estimated_tokens_saved`).
+    /// of Kern's framing overhead (see `ContextPack::estimated_tokens_saved`).
     /// Overhead is reported separately in `overhead_bytes`. Never includes
     /// measured tokens, which are consumption rather than savings.
     pub net_estimated_tokens_saved: i64,

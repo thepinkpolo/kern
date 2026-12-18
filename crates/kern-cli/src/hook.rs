@@ -6,51 +6,51 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-use kernel_adapter_claude_code::{
+use kern_adapter_claude_code::{
     additional_context_output, normalize_event, post_tool_failure_output, pre_tool_use_output,
     PreToolDecision,
 };
-use kernel_context::{build_context, ContextRequest};
-use kernel_core::config::load_project_config;
-use kernel_core::models::{AuditOutcome, NewSession, SessionStatus};
-use kernel_core::paths::{KernelPaths, ProjectPaths};
-use kernel_core::Result;
-use kernel_policy::{Action, Effect, PolicyEngine};
-use kernel_protocol::event::{tool_action, EventKind};
-use kernel_security::Redactor;
-use kernel_storage::Store;
+use kern_context::{build_context, ContextRequest};
+use kern_core::config::load_project_config;
+use kern_core::models::{AuditOutcome, NewSession, SessionStatus};
+use kern_core::paths::{KernPaths, ProjectPaths};
+use kern_core::Result;
+use kern_policy::{Action, Effect, PolicyEngine};
+use kern_protocol::event::{tool_action, EventKind};
+use kern_security::Redactor;
+use kern_storage::Store;
 
 use crate::util;
 
-/// Run `kernel hook <adapter>`.
+/// Run `kern hook <adapter>`.
 ///
 /// The hook runner is intentionally fail-open for runtime problems: an agent
-/// harness must never break because KERNEL could not read its database or
+/// harness must never break because Kern could not read its database or
 /// project. Errors are written to stderr and the process exits 0 with no
 /// stdout response. Direct usage errors (unknown adapter) still return an
 /// error so developers notice them.
 pub fn run_hook(adapter: &str, dir: Option<&Path>) -> Result<i32> {
     if adapter != "claude-code" {
-        return Err(kernel_core::KernelError::Unsupported(format!(
+        return Err(kern_core::KernError::Unsupported(format!(
             "hook adapter `{adapter}` is not implemented yet; available adapters: claude-code"
         )));
     }
     let mut raw = String::new();
     if let Err(err) = std::io::stdin().read_to_string(&mut raw) {
-        eprintln!("kernel hook: failed to read stdin: {err}");
+        eprintln!("kern hook: failed to read stdin: {err}");
         return Ok(0);
     }
     let input: Value = match serde_json::from_str(&raw) {
         Ok(value) => value,
         Err(err) => {
-            eprintln!("kernel hook: invalid JSON on stdin: {err}");
+            eprintln!("kern hook: invalid JSON on stdin: {err}");
             return Ok(0);
         }
     };
     let start = match util::start_dir(dir) {
         Ok(dir) => dir,
         Err(err) => {
-            eprintln!("kernel hook: {err}");
+            eprintln!("kern hook: {err}");
             return Ok(0);
         }
     };
@@ -58,31 +58,31 @@ pub fn run_hook(adapter: &str, dir: Option<&Path>) -> Result<i32> {
         Ok(Some(project)) => project,
         Ok(None) => {
             eprintln!(
-                "kernel hook: no initialized KERNEL project found from {}; passing through",
+                "kern hook: no initialized Kern project found from {}; passing through",
                 start.display()
             );
             return Ok(0);
         }
         Err(err) => {
-            eprintln!("kernel hook: {err}");
+            eprintln!("kern hook: {err}");
             return Ok(0);
         }
     };
     let config = match load_project_config(&project) {
         Ok(config) => config,
         Err(err) => {
-            eprintln!("kernel hook: {err}; passing through");
+            eprintln!("kern hook: {err}; passing through");
             return Ok(0);
         }
     };
-    let kernels = match KernelPaths::resolve() {
-        Ok(kernels) => kernels,
+    let kerns = match KernPaths::resolve() {
+        Ok(kerns) => kerns,
         Err(err) => {
-            eprintln!("kernel hook: {err}");
+            eprintln!("kern hook: {err}");
             return Ok(0);
         }
     };
-    let global = util::load_global_lenient(&kernels);
+    let global = util::load_global_lenient(&kerns);
     let redactor = util::make_redactor(&global).unwrap_or_else(|_| Redactor::new());
     if !global.redaction.enabled {
         // Defence in depth note: hook details are still redacted with built-ins
@@ -91,13 +91,13 @@ pub fn run_hook(adapter: &str, dir: Option<&Path>) -> Result<i32> {
     let envelope = match normalize_event(&input) {
         Ok(envelope) => envelope,
         Err(err) => {
-            eprintln!("kernel hook: {err}");
+            eprintln!("kern hook: {err}");
             return Ok(0);
         }
     };
     if !project.db.is_file() {
         eprintln!(
-            "kernel hook: project database is missing at {}; passing through",
+            "kern hook: project database is missing at {}; passing through",
             project.db.display()
         );
         return Ok(0);
@@ -105,14 +105,14 @@ pub fn run_hook(adapter: &str, dir: Option<&Path>) -> Result<i32> {
     let store = match Store::open(&project.db) {
         Ok(store) => store,
         Err(err) => {
-            eprintln!("kernel hook: cannot open project database: {err}");
+            eprintln!("kern hook: cannot open project database: {err}");
             return Ok(0);
         }
     };
     let session = match ensure_session(&store, &envelope, &project) {
         Ok(session) => session,
         Err(err) => {
-            eprintln!("kernel hook: cannot register session: {err}");
+            eprintln!("kern hook: cannot register session: {err}");
             return Ok(0);
         }
     };
@@ -127,7 +127,7 @@ pub fn run_hook(adapter: &str, dir: Option<&Path>) -> Result<i32> {
     ) {
         Ok(response) => response,
         Err(err) => {
-            eprintln!("kernel hook: event handling failed: {err}");
+            eprintln!("kern hook: event handling failed: {err}");
             None
         }
     };
@@ -138,7 +138,7 @@ pub fn run_hook(adapter: &str, dir: Option<&Path>) -> Result<i32> {
             "{}",
             serde_json::to_string(&response).unwrap_or_default()
         ) {
-            eprintln!("kernel hook: failed to write response: {err}");
+            eprintln!("kern hook: failed to write response: {err}");
         }
         let _ = stdout.flush();
     }
@@ -149,9 +149,9 @@ pub fn run_hook(adapter: &str, dir: Option<&Path>) -> Result<i32> {
 /// Avoids auditing every single event: only actual creation/end is audited.
 fn ensure_session(
     store: &Store,
-    envelope: &kernel_protocol::event::EventEnvelope,
+    envelope: &kern_protocol::event::EventEnvelope,
     project: &ProjectPaths,
-) -> Result<kernel_core::models::Session> {
+) -> Result<kern_core::models::Session> {
     let harness = envelope.harness.as_str();
     if let Some(external_id) = envelope
         .session_id
@@ -190,7 +190,7 @@ fn ensure_session(
 fn handle_event(
     store: &Store,
     project: &ProjectPaths,
-    config: &kernel_core::config::ProjectConfig,
+    config: &kern_core::config::ProjectConfig,
     redactor: &Redactor,
     session_id: &str,
     event: &EventKind,
@@ -240,9 +240,9 @@ fn handle_event(
             };
             let engine = PolicyEngine::new(&config.policy)?;
             let target = match mapped.kind {
-                kernel_core::action::ActionKind::FileWrite
-                | kernel_core::action::ActionKind::FileDelete => {
-                    kernel_core::action::relativize_to_root(&project.root, &mapped.target)
+                kern_core::action::ActionKind::FileWrite
+                | kern_core::action::ActionKind::FileDelete => {
+                    kern_core::action::relativize_to_root(&project.root, &mapped.target)
                 }
                 _ => mapped.target.clone(),
             };
@@ -300,7 +300,7 @@ fn handle_event(
                 return Ok(None);
             }
             let raw_command = tool_action(tool, input)
-                .filter(|action| action.kind == kernel_core::action::ActionKind::Command)
+                .filter(|action| action.kind == kern_core::action::ActionKind::Command)
                 .map(|action| action.target)
                 .filter(|target| !target.trim().is_empty())
                 .unwrap_or_else(|| tool.clone());
@@ -315,7 +315,7 @@ fn handle_event(
             }
             let redacted = redactor.redact(&output_text).text;
             let outcome =
-                kernel_coordination::report_failure(store, &command, &redacted, Some(session_id))?;
+                kern_coordination::report_failure(store, &command, &redacted, Some(session_id))?;
             let audit_details = redactor.redact_json(&json!({
                 "command": command,
                 "signature": outcome.record.signature,

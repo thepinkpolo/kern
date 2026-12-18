@@ -1,6 +1,6 @@
-//! KERNEL core: shared identity, configuration, paths and domain models.
+//! Kern core: shared identity, configuration, paths and domain models.
 //!
-//! KERNEL is a local-first, harness-agnostic runtime for AI coding agents.
+//! Kern is a local-first, harness-agnostic runtime for AI coding agents.
 //! This crate intentionally contains no I/O beyond configuration and registry
 //! file handling, so every other crate can depend on it cheaply.
 
@@ -13,22 +13,22 @@ pub mod paths;
 pub mod provenance;
 pub mod registry;
 
-pub use error::{KernelError, Result};
+pub use error::{KernError, Result};
 
 /// Human-readable product name used in diagnostics and generated documents.
-pub const PRODUCT_NAME: &str = "KERNEL";
+pub const PRODUCT_NAME: &str = "Kern";
 
-/// Semantic version of the KERNEL workspace.
+/// Semantic version of the Kern workspace.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Version of the Universal Hook Protocol event envelope.
 pub const PROTOCOL_VERSION: &str = "1.0";
 
-/// Directory created inside a project to hold KERNEL data.
-pub const KERNEL_DIR: &str = ".kernel";
+/// Directory created inside a project to hold Kern data.
+pub const KERN_DIR: &str = ".kern";
 
-/// Relative path of the authoritative project database inside `.kernel/`.
-pub const DB_RELATIVE_PATH: &str = "state/kernel.db";
+/// Relative path of the authoritative project database inside `.kern/`.
+pub const DB_RELATIVE_PATH: &str = "state/kern.db";
 
 /// Default maximum context budget in estimated tokens.
 pub const DEFAULT_CONTEXT_TOKENS: usize = 4000;

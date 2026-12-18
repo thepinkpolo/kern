@@ -1,8 +1,8 @@
 use rusqlite::{params, OptionalExtension, Row};
 
-use kernel_core::ids::{new_id, now_rfc3339};
-use kernel_core::models::{NewSession, Session};
-use kernel_core::{KernelError, Result};
+use kern_core::ids::{new_id, now_rfc3339};
+use kern_core::models::{NewSession, Session};
+use kern_core::{KernError, Result};
 
 use crate::{map_sqlite, parse_enum, parse_json, Store};
 
@@ -32,7 +32,7 @@ impl Store {
     pub fn register_session(&self, input: &NewSession) -> Result<Session> {
         let harness = input.harness.trim();
         if harness.is_empty() {
-            return Err(KernelError::InvalidInput(
+            return Err(KernError::InvalidInput(
                 "session harness must not be empty".into(),
             ));
         }
@@ -64,7 +64,7 @@ impl Store {
                 )
                 .map_err(map_sqlite)?;
             self.get_session(id)?
-                .ok_or_else(|| KernelError::Storage("resumed session disappeared".into()))
+                .ok_or_else(|| KernError::Storage("resumed session disappeared".into()))
         };
 
         if let Some(external_id) = external_id {
@@ -97,12 +97,12 @@ impl Store {
             if inserted == 1 {
                 return self
                     .get_session(&id)?
-                    .ok_or_else(|| KernelError::Storage("inserted session disappeared".into()));
+                    .ok_or_else(|| KernError::Storage("inserted session disappeared".into()));
             }
             let existing = self
                 .find_session_by_external(harness, external_id)?
                 .ok_or_else(|| {
-                    KernelError::Storage(
+                    KernError::Storage(
                         "session registration raced but no existing session was found".into(),
                     )
                 })?;
@@ -126,7 +126,7 @@ impl Store {
             )
             .map_err(map_sqlite)?;
         self.get_session(&id)?
-            .ok_or_else(|| KernelError::Storage("inserted session disappeared".into()))
+            .ok_or_else(|| KernError::Storage("inserted session disappeared".into()))
     }
 
     pub fn get_session(&self, id: &str) -> Result<Option<Session>> {
@@ -253,7 +253,7 @@ impl Store {
 mod tests {
     use super::*;
     use crate::test_support::mem;
-    use kernel_core::models::SessionStatus;
+    use kern_core::models::SessionStatus;
 
     #[test]
     fn register_resume_and_end() {
@@ -279,7 +279,7 @@ mod tests {
     #[test]
     fn concurrent_registration_of_same_external_id_creates_one_session() {
         let tmp = tempfile::tempdir().unwrap();
-        let db_path = tmp.path().join("kernel.db");
+        let db_path = tmp.path().join("kern.db");
         let _store = Store::open(&db_path).unwrap();
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
         let mut handles = Vec::new();

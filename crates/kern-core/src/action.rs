@@ -5,7 +5,7 @@ use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
 
-use crate::error::{KernelError, Result};
+use crate::error::{KernError, Result};
 
 /// Category of an operation an agent is about to perform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -48,7 +48,7 @@ impl fmt::Display for ActionKind {
 }
 
 impl FromStr for ActionKind {
-    type Err = KernelError;
+    type Err = KernError;
 
     fn from_str(value: &str) -> Result<Self> {
         match value.trim().to_ascii_lowercase().replace('-', "_").as_str() {
@@ -58,7 +58,7 @@ impl FromStr for ActionKind {
             "dependency_add" | "dependency" | "install" => Ok(ActionKind::DependencyAdd),
             "deploy" => Ok(ActionKind::Deploy),
             "network" | "fetch" => Ok(ActionKind::Network),
-            other => Err(KernelError::InvalidInput(format!(
+            other => Err(KernError::InvalidInput(format!(
                 "unknown action kind `{other}`"
             ))),
         }

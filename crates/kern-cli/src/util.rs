@@ -4,13 +4,13 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use kernel_core::config::GlobalConfig;
-use kernel_core::ids::now_rfc3339;
-use kernel_core::models::{AuditOutcome, NewAudit};
-use kernel_core::paths::{KernelPaths, ProjectPaths};
-use kernel_core::{KernelError, Result};
-use kernel_security::Redactor;
-use kernel_storage::Store;
+use kern_core::config::GlobalConfig;
+use kern_core::ids::now_rfc3339;
+use kern_core::models::{AuditOutcome, NewAudit};
+use kern_core::paths::{KernPaths, ProjectPaths};
+use kern_core::{KernError, Result};
+use kern_security::Redactor;
+use kern_storage::Store;
 
 /// Resolve the directory discovery/init starts from.
 pub fn start_dir(dir: Option<&Path>) -> Result<PathBuf> {
@@ -33,13 +33,13 @@ pub fn discover_project(dir: Option<&Path>) -> Result<ProjectPaths> {
     ProjectPaths::discover_or_err(&start)
 }
 
-pub fn kernels() -> Result<KernelPaths> {
-    KernelPaths::resolve()
+pub fn kerns() -> Result<KernPaths> {
+    KernPaths::resolve()
 }
 
 /// Load machine config without creating it. Missing file means defaults.
-pub fn load_global(kernels: &KernelPaths) -> Result<GlobalConfig> {
-    let path = kernels.global_config();
+pub fn load_global(kerns: &KernPaths) -> Result<GlobalConfig> {
+    let path = kerns.global_config();
     if path.exists() {
         GlobalConfig::load(&path)
     } else {
@@ -48,15 +48,15 @@ pub fn load_global(kernels: &KernelPaths) -> Result<GlobalConfig> {
 }
 
 /// Load machine config, falling back to defaults on any error (hook safety).
-pub fn load_global_lenient(kernels: &KernelPaths) -> GlobalConfig {
-    load_global(kernels).unwrap_or_default()
+pub fn load_global_lenient(kerns: &KernPaths) -> GlobalConfig {
+    load_global(kerns).unwrap_or_default()
 }
 
 /// Open the authoritative project store, requiring the database to exist.
 pub fn open_store(project: &ProjectPaths) -> Result<Store> {
     if !project.db.is_file() {
-        return Err(KernelError::Storage(format!(
-            "project database is missing at {}; re-initialize a fresh .kernel directory",
+        return Err(KernError::Storage(format!(
+            "project database is missing at {}; re-initialize a fresh .kern directory",
             project.db.display()
         )));
     }
@@ -70,8 +70,8 @@ pub fn make_redactor(global: &GlobalConfig) -> Result<Redactor> {
 
 /// Load machine configuration and build its redactor, propagating config errors.
 pub fn cli_redactor() -> Result<Redactor> {
-    let kernels = kernels()?;
-    let global = load_global(&kernels)?;
+    let kerns = kerns()?;
+    let global = load_global(&kerns)?;
     make_redactor(&global)
 }
 

@@ -1,6 +1,6 @@
 //! Project initialization, incremental refresh and knowledge rebuild.
 //!
-//! `initialize_project` creates only files under `.kernel/` (plus the machine
+//! `initialize_project` creates only files under `.kern/` (plus the machine
 //! registry entry) and never modifies application source files.
 //!
 //! Refresh semantics:
@@ -22,27 +22,27 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use kernel_core::config::{write_kernel_gitignore, GlobalConfig, ProjectConfig, CONFIG_HEADER};
-use kernel_core::ids::{new_id, now_rfc3339};
-use kernel_core::models::{KnowledgeEntry, NewAudit, NewKnowledge};
-use kernel_core::paths::{KernelPaths, ProjectPaths};
-use kernel_core::provenance::{KnowledgeKind, Provenance};
-use kernel_core::registry::Registry;
-use kernel_core::{KernelError, Result, VERSION};
-use kernel_storage::{KnowledgeFilter, Store};
+use kern_core::config::{write_kern_gitignore, GlobalConfig, ProjectConfig, CONFIG_HEADER};
+use kern_core::ids::{new_id, now_rfc3339};
+use kern_core::models::{KnowledgeEntry, NewAudit, NewKnowledge};
+use kern_core::paths::{KernPaths, ProjectPaths};
+use kern_core::provenance::{KnowledgeKind, Provenance};
+use kern_core::registry::Registry;
+use kern_core::{KernError, Result, VERSION};
+use kern_storage::{KnowledgeFilter, Store};
 
 use crate::export;
 use crate::gitinfo::{read_git_summary, GitSummary};
 use crate::reconstruction::{derive_file_knowledge_with, derive_global_knowledge_with, GLOBAL_TAG};
 use crate::scan::{diff_files, scan_project};
-use kernel_security::Redactor;
+use kern_security::Redactor;
 
 /// Options for [`initialize_project`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct InitOptions {
     /// Display name. Defaults to the project root directory name.
     pub name: Option<String>,
-    /// Optional project description stored in `.kernel/config.toml`.
+    /// Optional project description stored in `.kern/config.toml`.
     pub description: Option<String>,
     /// Create project structure, config and exports without scanning files.
     pub no_index: bool,
@@ -83,12 +83,12 @@ struct RefreshOutcome {
     unknown_gaps: usize,
 }
 
-/// Initialize KERNEL in an existing project directory.
+/// Initialize Kern in an existing project directory.
 ///
-/// Creates `.kernel/` layout, `.kernel/.gitignore`, `.kernel/config.toml`, the
+/// Creates `.kern/` layout, `.kern/.gitignore`, `.kern/config.toml`, the
 /// SQLite store, initial indexed knowledge and exports, then registers the
-/// project in `kernels.registry()`. Existing application files are never
-/// modified. Fails with [`KernelError::AlreadyInitialized`] when `.kernel`
+/// project in `kerns.registry()`. Existing application files are never
+/// modified. Fails with [`KernError::AlreadyInitialized`] when `.kern`
 /// already exists (even partially), so an existing installation is never
 /// overwritten.
 ///
@@ -97,15 +97,15 @@ struct RefreshOutcome {
 /// intact on disk (the registry is only a convenience index).
 pub fn initialize_project(
     project: &ProjectPaths,
-    kernels: &KernelPaths,
+    kerns: &KernPaths,
     global: &GlobalConfig,
     options: &InitOptions,
 ) -> Result<InitReport> {
-    if project.kernel_dir.exists() {
-        return Err(KernelError::AlreadyInitialized(project.root.clone()));
+    if project.kern_dir.exists() {
+        return Err(KernError::AlreadyInitialized(project.root.clone()));
     }
     if !project.root.is_dir() {
-        return Err(KernelError::ProjectNotFound(project.root.clone()));
+        return Err(KernError::ProjectNotFound(project.root.clone()));
     }
     global.validate()?;
     let redactor =
@@ -139,7 +139,7 @@ pub fn initialize_project(
     let config_text = format!("{CONFIG_HEADER}{}", toml::to_string_pretty(&config)?);
 
     for dir in [
-        &project.kernel_dir,
+        &project.kern_dir,
         &project.state_dir,
         &project.exports_dir,
         &project.checkpoints_dir,
@@ -147,7 +147,7 @@ pub fn initialize_project(
     ] {
         fs::create_dir_all(dir)?;
     }
-    write_kernel_gitignore(project)?;
+    write_kern_gitignore(project)?;
     fs::write(&project.config, config_text)?;
 
     let mut store = Store::open(&project.db)?;
@@ -156,11 +156,8 @@ pub fn initialize_project(
     store.set_meta("project_id", &project_id)?;
     store.set_meta("project_name", &name)?;
     store.set_meta("created_at", &created_at)?;
-    store.set_meta("kernel_version", VERSION)?;
-    store.set_meta(
-        "schema_version",
-        &kernel_storage::SCHEMA_VERSION.to_string(),
-    )?;
+    store.set_meta("kern_version", VERSION)?;
+    store.set_meta("schema_version", &kern_storage::SCHEMA_VERSION.to_string())?;
 
     let (files_indexed, files_skipped, knowledge_created, unknown_gaps, exports) = if options
         .no_index
@@ -191,7 +188,7 @@ pub fn initialize_project(
     ))?;
 
     Registry::register_project_in_home(
-        kernels,
+        kerns,
         &project_id,
         &name,
         &project.root,
@@ -287,7 +284,7 @@ fn refresh_inner(
     redactor: &Redactor,
 ) -> Result<RefreshOutcome> {
     if !project.is_initialized() {
-        return Err(KernelError::NotInitialized(project.root.clone()));
+        return Err(KernError::NotInitialized(project.root.clone()));
     }
     config.validate()?;
 
@@ -411,10 +408,10 @@ fn is_derived_provenance(provenance: Provenance) -> bool {
 }
 
 /// Whether an entry is a rebuildable global derived entry. Derived entries are
-/// explicitly marked with [`kernel_core::DERIVED_OWNER`]; provenance alone never
+/// explicitly marked with [`kern_core::DERIVED_OWNER`]; provenance alone never
 /// makes a human- or agent-created entry eligible for deletion.
 fn is_global_derived(entry: &KnowledgeEntry) -> bool {
-    entry.owner.as_deref() == Some(kernel_core::DERIVED_OWNER)
+    entry.owner.as_deref() == Some(kern_core::DERIVED_OWNER)
         && !entry.critical
         && is_derived_provenance(entry.provenance)
         && (entry.source_path.is_none() || entry.tags.iter().any(|tag| tag == GLOBAL_TAG))
@@ -448,7 +445,7 @@ fn remove_derived_for_path(store: &Store, path: &str) -> Result<usize> {
     })?;
     let mut removed = 0usize;
     for entry in entries {
-        if entry.owner.as_deref() == Some(kernel_core::DERIVED_OWNER)
+        if entry.owner.as_deref() == Some(kern_core::DERIVED_OWNER)
             && !entry.critical
             && is_derived_provenance(entry.provenance)
             && store.delete_knowledge(&entry.id)?
@@ -466,7 +463,7 @@ fn insert_entries(store: &Store, entries: &[NewKnowledge]) -> Result<(usize, usi
     let mut gaps = 0usize;
     for entry in entries {
         let mut derived = entry.clone();
-        derived.owner = Some(kernel_core::DERIVED_OWNER.to_string());
+        derived.owner = Some(kern_core::DERIVED_OWNER.to_string());
         store.insert_knowledge(&derived)?;
         inserted += 1;
         if entry.kind == KnowledgeKind::Unknown {
@@ -479,11 +476,11 @@ fn insert_entries(store: &Store, entries: &[NewKnowledge]) -> Result<(usize, usi
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernel_core::config::{GlobalConfig, ProjectConfig};
-    use kernel_core::ids::sha256_hex;
-    use kernel_core::models::NewKnowledge;
-    use kernel_core::provenance::{KnowledgeKind, Provenance};
-    use kernel_storage::{KnowledgeCounts, KnowledgeFilter};
+    use kern_core::config::{GlobalConfig, ProjectConfig};
+    use kern_core::ids::sha256_hex;
+    use kern_core::models::NewKnowledge;
+    use kern_core::provenance::{KnowledgeKind, Provenance};
+    use kern_storage::{KnowledgeCounts, KnowledgeFilter};
     use std::path::Path;
     use tempfile::tempdir;
 
@@ -556,7 +553,7 @@ mod tests {
         let before = snapshot_hashes(&root);
 
         let project = ProjectPaths::new(&root);
-        let kernels = KernelPaths::with_home(tmp.path().join("kernel-home"));
+        let kerns = KernPaths::with_home(tmp.path().join("kern-home"));
         let global = GlobalConfig::default();
         let options = InitOptions {
             name: Some("Demo".into()),
@@ -564,7 +561,7 @@ mod tests {
             no_index: false,
         };
 
-        let report = initialize_project(&project, &kernels, &global, &options).unwrap();
+        let report = initialize_project(&project, &kerns, &global, &options).unwrap();
         assert!(report.project_id.starts_with("prj_"));
         assert_eq!(report.name, "Demo");
         assert_eq!(report.root, root);
@@ -584,7 +581,7 @@ mod tests {
         // Layout and metadata.
         assert!(project.config.is_file());
         assert!(project.db.is_file());
-        assert!(project.kernel_dir.join(".gitignore").is_file());
+        assert!(project.kern_dir.join(".gitignore").is_file());
         assert!(project.exports_dir.join("OVERVIEW.md").is_file());
         assert!(project.exports_dir.join("knowledge.json").is_file());
         let config = ProjectConfig::load(&project.config).unwrap();
@@ -594,7 +591,7 @@ mod tests {
         assert!(config_text.starts_with(CONFIG_HEADER));
 
         // Registry.
-        let registry = Registry::load(&kernels.registry()).unwrap();
+        let registry = Registry::load(&kerns.registry()).unwrap();
         assert_eq!(registry.projects.len(), 1);
         assert_eq!(registry.projects[0].id, report.project_id);
         assert_eq!(registry.projects[0].name, "Demo");
@@ -616,7 +613,7 @@ mod tests {
         );
         assert!(store.get_meta("created_at").unwrap().is_some());
         assert_eq!(
-            store.get_meta("kernel_version").unwrap().as_deref(),
+            store.get_meta("kern_version").unwrap().as_deref(),
             Some(VERSION)
         );
 
@@ -667,7 +664,7 @@ mod tests {
 
         // Audit trail.
         let audit = store
-            .list_audit(&kernel_storage::AuditFilter::default())
+            .list_audit(&kern_storage::AuditFilter::default())
             .unwrap();
         assert!(audit
             .iter()
@@ -675,8 +672,8 @@ mod tests {
                 && a.details["project_id"] == report.project_id.as_str()));
 
         // Second init must fail without touching anything.
-        let err = initialize_project(&project, &kernels, &global, &options).unwrap_err();
-        assert!(matches!(err, KernelError::AlreadyInitialized(_)));
+        let err = initialize_project(&project, &kerns, &global, &options).unwrap_err();
+        assert!(matches!(err, KernError::AlreadyInitialized(_)));
 
         // Refresh with no changes keeps knowledge totals stable and adds no duplicates.
         let counts_before = store.knowledge_counts().unwrap();
@@ -706,13 +703,13 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         write(&root, "README.md", "# Empty\n");
         let project = ProjectPaths::new(&root);
-        let kernels = KernelPaths::with_home(tmp.path().join("home"));
+        let kerns = KernPaths::with_home(tmp.path().join("home"));
         let options = InitOptions {
             no_index: true,
             ..InitOptions::default()
         };
         let report =
-            initialize_project(&project, &kernels, &GlobalConfig::default(), &options).unwrap();
+            initialize_project(&project, &kerns, &GlobalConfig::default(), &options).unwrap();
         assert_eq!(report.name, "empty");
         assert_eq!(report.files_indexed, 0);
         assert_eq!(report.knowledge_created, 0);
@@ -736,10 +733,10 @@ mod tests {
         write(&root, ".git/refs/heads/main", &format!("{hash}\n"));
 
         let project = ProjectPaths::new(&root);
-        let kernels = KernelPaths::with_home(tmp.path().join("home"));
+        let kerns = KernPaths::with_home(tmp.path().join("home"));
         let report = initialize_project(
             &project,
-            &kernels,
+            &kerns,
             &GlobalConfig::default(),
             &InitOptions::default(),
         )
@@ -778,10 +775,10 @@ mod tests {
         );
 
         let project = ProjectPaths::new(&root);
-        let kernels = KernelPaths::with_home(tmp.path().join("home"));
+        let kerns = KernPaths::with_home(tmp.path().join("home"));
         let report = initialize_project(
             &project,
-            &kernels,
+            &kerns,
             &GlobalConfig::default(),
             &InitOptions::default(),
         )
@@ -915,7 +912,7 @@ mod tests {
 
         // Audit entries recorded for refresh/rebuild.
         let audit = store
-            .list_audit(&kernel_storage::AuditFilter::default())
+            .list_audit(&kern_storage::AuditFilter::default())
             .unwrap();
         assert!(audit.iter().any(|a| a.action == "project.refresh"));
         assert!(audit
@@ -948,10 +945,10 @@ mod tests {
         write(&root, "src/main.rs", "fn main() {}\n");
 
         let project = ProjectPaths::new(&root);
-        let kernels = KernelPaths::with_home(tmp.path().join("home"));
+        let kerns = KernPaths::with_home(tmp.path().join("home"));
         let init = initialize_project(
             &project,
-            &kernels,
+            &kerns,
             &GlobalConfig::default(),
             &InitOptions::default(),
         )

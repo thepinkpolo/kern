@@ -2,9 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use kernel_core::action::{normalize_rel_path, ActionKind};
-use kernel_core::ids::{new_id, now_rfc3339};
-use kernel_core::{KernelError, Result};
+use kern_core::action::{normalize_rel_path, ActionKind};
+use kern_core::ids::{new_id, now_rfc3339};
+use kern_core::{KernError, Result};
 
 /// Version of the Universal Hook Protocol event schema.
 pub const EVENT_SCHEMA_VERSION: &str = "1.0";
@@ -38,13 +38,13 @@ impl EventEnvelope {
     /// must satisfy.
     pub fn validate(&self) -> Result<()> {
         if self.schema_version != EVENT_SCHEMA_VERSION {
-            return Err(KernelError::InvalidInput(format!(
+            return Err(KernError::InvalidInput(format!(
                 "unsupported event schema version `{}` (expected `{EVENT_SCHEMA_VERSION}`)",
                 self.schema_version
             )));
         }
         if self.harness.trim().is_empty() {
-            return Err(KernelError::InvalidInput(
+            return Err(KernError::InvalidInput(
                 "event envelope harness must not be empty".to_string(),
             ));
         }
@@ -52,7 +52,7 @@ impl EventEnvelope {
     }
 }
 
-/// Normalized lifecycle events shared by every KERNEL harness adapter.
+/// Normalized lifecycle events shared by every Kern harness adapter.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EventKind {

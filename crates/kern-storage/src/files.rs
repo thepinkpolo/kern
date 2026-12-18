@@ -2,9 +2,9 @@ use std::collections::HashSet;
 
 use rusqlite::{params, OptionalExtension, Row};
 
-use kernel_core::ids::now_rfc3339;
-use kernel_core::models::{FileToIndex, IndexedFile};
-use kernel_core::Result;
+use kern_core::ids::now_rfc3339;
+use kern_core::models::{FileToIndex, IndexedFile};
+use kern_core::Result;
 
 use crate::{map_sqlite, Store};
 

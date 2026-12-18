@@ -1,5 +1,5 @@
 ---
-source: crates/adapters/kernel-adapter-claude-code/src/lib.rs
+source: crates/adapters/kern-adapter-claude-code/src/lib.rs
 expression: events
 ---
 [

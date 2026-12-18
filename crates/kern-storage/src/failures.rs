@@ -1,8 +1,8 @@
 use rusqlite::{params, OptionalExtension, Row};
 
-use kernel_core::ids::{now_rfc3339, sha256_hex};
-use kernel_core::models::FailureRecord;
-use kernel_core::{KernelError, Result};
+use kern_core::ids::{now_rfc3339, sha256_hex};
+use kern_core::models::FailureRecord;
+use kern_core::{KernError, Result};
 
 use crate::{map_sqlite, Store};
 
@@ -71,7 +71,7 @@ impl Store {
     ) -> Result<FailureRecord> {
         let command = command.trim();
         if command.is_empty() {
-            return Err(KernelError::InvalidInput(
+            return Err(KernError::InvalidInput(
                 "failure command must not be empty".into(),
             ));
         }
@@ -92,7 +92,7 @@ impl Store {
             )
             .map_err(map_sqlite)?;
         self.get_failure(&signature)?
-            .ok_or_else(|| KernelError::Storage("recorded failure disappeared".into()))
+            .ok_or_else(|| KernError::Storage("recorded failure disappeared".into()))
     }
 
     pub fn get_failure(&self, signature: &str) -> Result<Option<FailureRecord>> {
@@ -140,7 +140,7 @@ impl Store {
             )
             .map_err(map_sqlite)?;
         if changed == 0 && self.get_failure(signature)?.is_none() {
-            return Err(KernelError::NotFound(format!(
+            return Err(KernError::NotFound(format!(
                 "failure signature `{signature}`"
             )));
         }

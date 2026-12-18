@@ -1,5 +1,5 @@
 ---
-source: crates/adapters/kernel-adapter-claude-code/src/lib.rs
+source: crates/adapters/kern-adapter-claude-code/src/lib.rs
 expression: snippet
 ---
 {
@@ -8,7 +8,7 @@ expression: snippet
       {
         "hooks": [
           {
-            "command": "kernel hook claude-code",
+            "command": "kern hook claude-code",
             "timeout": 10,
             "type": "command"
           }
@@ -19,7 +19,7 @@ expression: snippet
       {
         "hooks": [
           {
-            "command": "kernel hook claude-code",
+            "command": "kern hook claude-code",
             "timeout": 10,
             "type": "command"
           }
@@ -30,7 +30,7 @@ expression: snippet
       {
         "hooks": [
           {
-            "command": "kernel hook claude-code",
+            "command": "kern hook claude-code",
             "timeout": 10,
             "type": "command"
           }
@@ -42,7 +42,7 @@ expression: snippet
       {
         "hooks": [
           {
-            "command": "kernel hook claude-code",
+            "command": "kern hook claude-code",
             "timeout": 10,
             "type": "command"
           }
@@ -53,7 +53,7 @@ expression: snippet
       {
         "hooks": [
           {
-            "command": "kernel hook claude-code",
+            "command": "kern hook claude-code",
             "timeout": 10,
             "type": "command"
           }
@@ -64,7 +64,7 @@ expression: snippet
       {
         "hooks": [
           {
-            "command": "kernel hook claude-code",
+            "command": "kern hook claude-code",
             "timeout": 10,
             "type": "command"
           }

@@ -12,17 +12,17 @@ use std::time::UNIX_EPOCH;
 use globset::{Glob, GlobMatcher};
 use walkdir::WalkDir;
 
-use kernel_core::config::ProjectConfig;
-use kernel_core::ids::sha256_hex;
-use kernel_core::models::{FileToIndex, IndexedFile};
-use kernel_core::paths::ProjectPaths;
-use kernel_core::{KernelError, Result};
+use kern_core::config::ProjectConfig;
+use kern_core::ids::sha256_hex;
+use kern_core::models::{FileToIndex, IndexedFile};
+use kern_core::paths::ProjectPaths;
+use kern_core::{KernError, Result};
 
 /// Directories that are always skipped, in addition to hidden system entries
 /// and the project's configured excludes / root `.gitignore`.
 pub const DEFAULT_SKIPPED_DIRS: &[&str] = &[
     ".git",
-    ".kernel",
+    ".kern",
     "node_modules",
     "target",
     "dist",
@@ -210,7 +210,7 @@ fn is_system_hidden(name: &str) -> bool {
 /// Scan the project root and return all indexable text files.
 pub fn scan_project(project: &ProjectPaths, config: &ProjectConfig) -> Result<ScanOutput> {
     if !project.root.is_dir() {
-        return Err(KernelError::ProjectNotFound(project.root.clone()));
+        return Err(KernError::ProjectNotFound(project.root.clone()));
     }
 
     let excludes = build_exclude_set(&project.root, config);
@@ -253,7 +253,7 @@ pub fn scan_project(project: &ProjectPaths, config: &ProjectConfig) -> Result<Sc
             }
             !(is_system_hidden(name)
                 || name == ".git"
-                || name == ".kernel"
+                || name == ".kern"
                 || name == ".kern"
                 || excludes.is_excluded(&rel, name, false))
         });
@@ -293,7 +293,7 @@ pub fn scan_project(project: &ProjectPaths, config: &ProjectConfig) -> Result<Sc
 
         // Sensitive paths are never opened. Classification happens on the path
         // only, before any content is read.
-        if kernel_security::is_sensitive_path(&rel) {
+        if kern_security::is_sensitive_path(&rel) {
             output.skipped += 1;
             continue;
         }

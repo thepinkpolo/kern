@@ -18,7 +18,7 @@ struct TestEnv {
 impl TestEnv {
     fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let home = tmp.path().join("kernel-home");
+        let home = tmp.path().join("kern-home");
         let project = tmp.path().join("project");
         fs::create_dir_all(project.join("src")).unwrap();
         fs::create_dir_all(project.join("tests")).unwrap();
@@ -35,7 +35,7 @@ impl TestEnv {
         fs::write(project.join("tests/basic.rs"), "#[test] fn smoke() {}\n").unwrap();
         fs::write(
             project.join("README.md"),
-            "# Fixture Project\n\nUsed by KERNEL CLI tests.\n",
+            "# Fixture Project\n\nUsed by Kern CLI tests.\n",
         )
         .unwrap();
         fs::write(project.join(".env"), "API_TOKEN=supersecretvalue123456\n").unwrap();
@@ -51,12 +51,12 @@ impl TestEnv {
     }
 
     fn run_with_stdin(&self, args: &[&str], stdin: Option<&str>) -> Output {
-        let exe = env!("CARGO_BIN_EXE_kernel");
+        let exe = env!("CARGO_BIN_EXE_kern");
         let mut command = Command::new(exe);
         command
             .args(args)
             .current_dir(&self.project)
-            .env("KERNEL_HOME", &self.home)
+            .env("KERN_HOME", &self.home)
             .stdin(if stdin.is_some() {
                 Stdio::piped()
             } else {
@@ -64,7 +64,7 @@ impl TestEnv {
             })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = command.spawn().expect("spawn kernel binary");
+        let mut child = command.spawn().expect("spawn kern binary");
         if let Some(input) = stdin {
             child
                 .stdin
@@ -73,7 +73,7 @@ impl TestEnv {
                 .write_all(input.as_bytes())
                 .unwrap();
         }
-        child.wait_with_output().expect("wait for kernel")
+        child.wait_with_output().expect("wait for kern")
     }
 
     fn json(&self, args: &[&str]) -> Value {
@@ -105,7 +105,7 @@ fn snapshot_files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
             let entry = entry.unwrap();
             let path = entry.path();
             if path.is_dir() {
-                if path.file_name().map(|n| n == ".kernel").unwrap_or(false) {
+                if path.file_name().map(|n| n == ".kern").unwrap_or(false) {
                     continue;
                 }
                 walk(&path, root, out);
@@ -161,9 +161,9 @@ fn init_without_git_preserves_source_and_builds_verified_baseline() {
     }
 
     // Layout and privacy defaults exist.
-    assert!(env.project.join(".kernel/config.toml").is_file());
-    assert!(env.project.join(".kernel/state/kernel.db").is_file());
-    let gitignore = fs::read_to_string(env.project.join(".kernel/.gitignore")).unwrap();
+    assert!(env.project.join(".kern/config.toml").is_file());
+    assert!(env.project.join(".kern/state/kern.db").is_file());
+    let gitignore = fs::read_to_string(env.project.join(".kern/.gitignore")).unwrap();
     assert!(gitignore.contains("state/"));
     assert!(gitignore.contains("checkpoints/"));
 
@@ -171,7 +171,7 @@ fn init_without_git_preserves_source_and_builds_verified_baseline() {
     let knowledge = env.json(&["--json", "knowledge", "list", "--limit", "500"]);
     let knowledge_text = knowledge.to_string();
     assert!(!knowledge_text.contains("supersecretvalue123456"));
-    let exports_dir = env.project.join(".kernel/exports");
+    let exports_dir = env.project.join(".kern/exports");
     for entry in fs::read_dir(&exports_dir).unwrap() {
         let text = fs::read_to_string(entry.unwrap().path()).unwrap();
         assert!(!text.contains("supersecretvalue123456"));
@@ -230,7 +230,7 @@ fn knowledge_persists_between_processes_and_context_keeps_critical_rules() {
         "--title",
         "Manual verified fact",
         "--content",
-        "This must survive kernel index.",
+        "This must survive kern index.",
         "--provenance",
         "verified_fact",
     ]);
@@ -331,23 +331,23 @@ fn multiple_projects_remain_isolated() {
         "unique alpha zebra marker",
     ]);
 
-    // Second project shares the same KERNEL_HOME but has its own directory and DB.
+    // Second project shares the same KERN_HOME but has its own directory and DB.
     let env_b = TestEnv::new();
     fs::write(env_b.project.join("src/lib.rs"), "pub fn other() {}\n").unwrap();
     // Run init in project B with the same machine home as A.
-    let output = Command::new(env!("CARGO_BIN_EXE_kernel"))
+    let output = Command::new(env!("CARGO_BIN_EXE_kern"))
         .args(["--json", "init"])
         .current_dir(&env_b.project)
-        .env("KERNEL_HOME", &env_a.home)
+        .env("KERN_HOME", &env_a.home)
         .output()
         .unwrap();
     assert!(output.status.success());
 
     let hits_b = {
-        let output = Command::new(env!("CARGO_BIN_EXE_kernel"))
+        let output = Command::new(env!("CARGO_BIN_EXE_kern"))
             .args(["--json", "knowledge", "search", "zebra"])
             .current_dir(&env_b.project)
-            .env("KERNEL_HOME", &env_a.home)
+            .env("KERN_HOME", &env_a.home)
             .output()
             .unwrap();
         assert!(output.status.success());
@@ -398,7 +398,7 @@ fn doctor_json_reports_health_and_detects_broken_configs() {
         .any(|d| d["id"] == "broken_hook_config"));
 
     // Invalid project config is an error and produces a non-zero exit code.
-    fs::write(env.project.join(".kernel/config.toml"), "not = [valid toml").unwrap();
+    fs::write(env.project.join(".kern/config.toml"), "not = [valid toml").unwrap();
     let output = env.run(&["--json", "doctor"]);
     assert_eq!(output.status.code(), Some(1));
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -732,9 +732,9 @@ fn integrate_merges_config_safely_and_is_idempotent() {
     assert!(print_output.status.success());
     assert!(!fs::read_to_string(env.project.join(".mcp.json"))
         .unwrap()
-        .contains("kernel"));
+        .contains("kern"));
     let printed = String::from_utf8_lossy(&print_output.stdout);
-    assert!(printed.contains("kernel hook claude-code"));
+    assert!(printed.contains("kern hook claude-code"));
     assert!(!printed.contains("hook claude-code hook claude-code"));
 
     let applied = env.json(&["--json", "integrate", "claude-code", "--yes"]);
@@ -744,8 +744,8 @@ fn integrate_merges_config_safely_and_is_idempotent() {
         serde_json::from_str(&fs::read_to_string(env.project.join(".mcp.json")).unwrap()).unwrap();
     assert_eq!(mcp["custom"], true);
     assert!(mcp["mcpServers"]["other"].is_object());
-    assert_eq!(mcp["mcpServers"]["kernel"]["command"], "kernel");
-    assert_eq!(mcp["mcpServers"]["kernel"]["args"][0], "mcp");
+    assert_eq!(mcp["mcpServers"]["kern"]["command"], "kern");
+    assert_eq!(mcp["mcpServers"]["kern"]["args"][0], "mcp");
 
     let settings: Value = serde_json::from_str(
         &fs::read_to_string(env.project.join(".claude/settings.json")).unwrap(),
@@ -758,15 +758,15 @@ fn integrate_merges_config_safely_and_is_idempotent() {
         .any(|group| group.to_string().contains("echo existing")));
     assert!(pre
         .iter()
-        .any(|group| group.to_string().contains("kernel hook claude-code")));
+        .any(|group| group.to_string().contains("kern hook claude-code")));
     assert!(settings["hooks"]["SessionStart"].is_array());
     assert!(
         settings["hooks"]["PostToolUseFailure"].is_array(),
         "repeated-failure feedback hook must be part of the generated config"
     );
 
-    // Backups were written under .kernel/backups.
-    let backups = env.project.join(".kernel/backups");
+    // Backups were written under .kern/backups.
+    let backups = env.project.join(".kern/backups");
     assert!(backups.is_dir());
     let backup_count = fs::read_dir(&backups)
         .unwrap()
@@ -781,7 +781,7 @@ fn integrate_merges_config_safely_and_is_idempotent() {
     )
     .unwrap();
     let pre_text = settings["hooks"]["PreToolUse"].to_string();
-    assert_eq!(pre_text.matches("kernel hook claude-code").count(), 1);
+    assert_eq!(pre_text.matches("kern hook claude-code").count(), 1);
 
     // Doctor now reports hook enforcement as configured.
     let report = env.json(&["--json", "doctor"]);
@@ -794,7 +794,7 @@ fn integrate_merges_config_safely_and_is_idempotent() {
         .iter()
         .find(|h| h["id"] == "claude-code")
         .unwrap();
-    assert_eq!(claude["kernel_mcp_configured"], true);
+    assert_eq!(claude["kern_mcp_configured"], true);
 }
 
 #[test]
@@ -961,7 +961,7 @@ fn secrets_are_redacted_in_audit_failures_messages_tasks_and_exports() {
             "URL credential leaked: {output}"
         );
     }
-    let exports_dir = env.project.join(".kernel/exports");
+    let exports_dir = env.project.join(".kern/exports");
     for entry in fs::read_dir(&exports_dir).unwrap() {
         let text = fs::read_to_string(entry.unwrap().path()).unwrap();
         assert!(!text.contains(token), "secret leaked in exports");
@@ -1010,9 +1010,9 @@ fn custom_redaction_patterns_apply_to_cli_mcp_reconstruction_and_exports() {
     let mcp_input = concat!(
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#,
         "\n",
-        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"kernel_add_knowledge","arguments":{"kind":"fact","title":"MCP ACME_1234ABCD","content":"token ACME_1234ABCD"}}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"kern_add_knowledge","arguments":{"kind":"fact","title":"MCP ACME_1234ABCD","content":"token ACME_1234ABCD"}}}"#,
         "\n",
-        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kernel_search_knowledge","arguments":{"query":"ACME"}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kern_search_knowledge","arguments":{"query":"ACME"}}}"#,
         "\n",
     );
     let output = env.run_with_stdin(&["mcp"], Some(mcp_input));
@@ -1025,7 +1025,7 @@ fn custom_redaction_patterns_apply_to_cli_mcp_reconstruction_and_exports() {
     assert!(!knowledge.to_string().contains("ACME_1234ABCD"));
 
     env.json(&["--json", "export"]);
-    let exports_dir = env.project.join(".kernel/exports");
+    let exports_dir = env.project.join(".kern/exports");
     for entry in fs::read_dir(&exports_dir).unwrap() {
         let entry = entry.unwrap();
         let text = fs::read_to_string(entry.path()).unwrap();
@@ -1110,10 +1110,10 @@ fn export_writes_portable_markdown_and_json() {
             "missing export {expected}"
         );
     }
-    let overview = fs::read_to_string(env.project.join(".kernel/exports/OVERVIEW.md")).unwrap();
+    let overview = fs::read_to_string(env.project.join(".kern/exports/OVERVIEW.md")).unwrap();
     assert!(overview.contains("Generated"));
     let knowledge: Value = serde_json::from_str(
-        &fs::read_to_string(env.project.join(".kernel/exports/knowledge.json")).unwrap(),
+        &fs::read_to_string(env.project.join(".kern/exports/knowledge.json")).unwrap(),
     )
     .unwrap();
     assert_eq!(knowledge["schema_version"], 1);
@@ -1127,10 +1127,7 @@ fn export_writes_portable_markdown_and_json() {
     fs::write(env.project.join("src/lib.rs"), "pub fn changed() {}\n").unwrap();
     let refresh = env.json(&["--json", "index"]);
     assert_eq!(refresh["updated"], 1);
-    assert_eq!(
-        refresh["added"], 0,
-        "exports under .kernel are never indexed"
-    );
+    assert_eq!(refresh["added"], 0, "exports under .kern are never indexed");
     fs::write(env.project.join("src/extra.rs"), "pub fn extra() {}\n").unwrap();
     let refresh = env.json(&["--json", "index"]);
     assert_eq!(refresh["added"], 1);
@@ -1149,7 +1146,7 @@ fn mcp_server_speaks_legacy_and_modern_protocols() {
         "\n",
         r#"{"jsonrpc":"2.0","id":3,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#,
         "\n",
-        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"kernel_context","arguments":{"query":"fixture"}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"kern_context","arguments":{"query":"fixture"}}}"#,
         "\n",
     );
     let output = env.run_with_stdin(&["mcp"], Some(input));
@@ -1170,11 +1167,11 @@ fn mcp_server_speaks_legacy_and_modern_protocols() {
     assert_eq!(lines[2]["result"]["resultType"], "complete");
     assert_eq!(lines[3]["id"], 4);
     let text = lines[3]["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(text.contains("kernel-context"));
+    assert!(text.contains("kern-context"));
 }
 
 #[test]
-fn uninstall_preview_and_apply_remove_only_kernel_data() {
+fn uninstall_preview_and_apply_remove_only_kern_data() {
     let env = TestEnv::new();
     env.init();
     let source_before = fs::read(env.project.join("src/lib.rs")).unwrap();
@@ -1182,14 +1179,14 @@ fn uninstall_preview_and_apply_remove_only_kernel_data() {
     // Preview does not delete anything.
     let preview = env.json(&["--json", "uninstall"]);
     assert_eq!(preview["applied"], false);
-    assert!(env.project.join(".kernel").is_dir());
+    assert!(env.project.join(".kern").is_dir());
 
-    // Apply removes .kernel and the registry entry, never application source.
+    // Apply removes .kern and the registry entry, never application source.
     let applied = env.json(&["--json", "uninstall", "--yes"]);
     assert_eq!(applied["applied"], true);
-    assert_eq!(applied["removed_kernel_dir"], true);
+    assert_eq!(applied["removed_kern_dir"], true);
     assert_eq!(applied["registry_entry_removed"], true);
-    assert!(!env.project.join(".kernel").exists());
+    assert!(!env.project.join(".kern").exists());
     assert_eq!(
         fs::read(env.project.join("src/lib.rs")).unwrap(),
         source_before
@@ -1217,7 +1214,7 @@ fn purge_home_removes_machine_level_files() {
     let applied = env.json(&["--json", "uninstall", "--yes", "--purge-home"]);
     assert_eq!(applied["home_purged"], true);
     assert!(!env.home.exists());
-    assert!(!env.project.join(".kernel").exists());
+    assert!(!env.project.join(".kern").exists());
     assert!(env.project.join("src/lib.rs").is_file());
 }
 
@@ -1242,7 +1239,7 @@ fn purge_home_preserves_unrelated_files_in_custom_home() {
     assert!(env.home.join("user-important.txt").is_file());
     assert!(!env.home.join("config.toml").exists());
     assert!(!env.home.join("registry.json").exists());
-    assert!(!env.project.join(".kernel").exists());
+    assert!(!env.project.join(".kern").exists());
     let preserved = applied["home_preserved"].to_string();
     assert!(preserved.contains("user-important.txt"));
 }
@@ -1251,10 +1248,10 @@ fn purge_home_preserves_unrelated_files_in_custom_home() {
 fn plugins_are_validated_and_trust_is_not_assumed() {
     let env = TestEnv::new();
     env.init();
-    let plugin_dir = env.project.join(".kernel/plugins/demo");
+    let plugin_dir = env.project.join(".kern/plugins/demo");
     fs::create_dir_all(&plugin_dir).unwrap();
     fs::write(
-        plugin_dir.join("kernel-plugin.toml"),
+        plugin_dir.join("kern-plugin.toml"),
         "schema_version = \"1\"\nid = \"demo-plugin\"\nname = \"Demo Plugin\"\nversion = \"0.1.0\"\ndescription = \"A declarative test plugin\"\npermissions = [\"read:knowledge\"]\nhooks = [\"PreToolUse\"]\n",
     )
     .unwrap();
@@ -1268,7 +1265,7 @@ fn plugins_are_validated_and_trust_is_not_assumed() {
     );
 
     fs::write(
-        plugin_dir.join("kernel-plugin.toml"),
+        plugin_dir.join("kern-plugin.toml"),
         "schema_version = \"99\"\nid = \"BAD ID\"\n",
     )
     .unwrap();

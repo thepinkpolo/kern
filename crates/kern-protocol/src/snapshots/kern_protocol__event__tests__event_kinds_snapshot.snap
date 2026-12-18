@@ -1,5 +1,5 @@
 ---
-source: crates/kernel-protocol/src/event.rs
+source: crates/kern-protocol/src/event.rs
 expression: all_event_kinds()
 ---
 [

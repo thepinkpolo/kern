@@ -1,7 +1,7 @@
-//! Machine-level registry of KERNEL-initialized projects.
+//! Machine-level registry of Kern-initialized projects.
 //!
 //! The registry is a convenience index only. Authoritative project knowledge
-//! always lives inside each project's `.kernel/` directory, so removing or
+//! always lives inside each project's `.kern/` directory, so removing or
 //! corrupting the registry never loses project data.
 
 use serde::{Deserialize, Serialize};
@@ -9,9 +9,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::error::{KernelError, Result};
+use crate::error::{KernError, Result};
 use crate::ids::now_rfc3339;
-use crate::paths::{paths_equal, KernelPaths};
+use crate::paths::{paths_equal, KernPaths};
 
 pub const REGISTRY_VERSION: u32 = 1;
 
@@ -68,7 +68,7 @@ impl Registry {
         fs::write(&tmp, text)?;
         if let Err(err) = fs::rename(&tmp, path) {
             let _ = fs::remove_file(&tmp);
-            return Err(KernelError::Io(err));
+            return Err(KernError::Io(err));
         }
         Ok(())
     }
@@ -129,45 +129,45 @@ impl Registry {
         }
     }
 
-    pub fn register_in_home(&self, kernels: &KernelPaths) -> Result<()> {
-        kernels.ensure_home()?;
-        self.save(&kernels.registry())
+    pub fn register_in_home(&self, kerns: &KernPaths) -> Result<()> {
+        kerns.ensure_home()?;
+        self.save(&kerns.registry())
     }
 
-    pub fn load_from_home(kernels: &KernelPaths) -> Result<Self> {
-        Self::load(&kernels.registry())
+    pub fn load_from_home(kerns: &KernPaths) -> Result<Self> {
+        Self::load(&kerns.registry())
     }
 
     /// Register or update a project under an exclusive home-directory lock so
     /// concurrent `init` processes cannot lose each other's registry entries.
     pub fn register_project_in_home(
-        kernels: &KernelPaths,
+        kerns: &KernPaths,
         id: &str,
         name: &str,
         project_root: &Path,
         created_at: Option<&str>,
     ) -> Result<bool> {
-        kernels.ensure_home()?;
-        let _guard = HomeLock::acquire(&kernels.home)?;
-        let mut registry = Self::load(&kernels.registry())?;
+        kerns.ensure_home()?;
+        let _guard = HomeLock::acquire(&kerns.home)?;
+        let mut registry = Self::load(&kerns.registry())?;
         let added = registry.register(id, name, project_root, created_at);
-        registry.save(&kernels.registry())?;
+        registry.save(&kerns.registry())?;
         Ok(added)
     }
 
     /// Remove a project from the machine registry under the same lock.
     pub fn unregister_project_in_home(
-        kernels: &KernelPaths,
+        kerns: &KernPaths,
         project_root: &Path,
     ) -> Result<Option<ProjectRecord>> {
-        if !kernels.home.is_dir() {
+        if !kerns.home.is_dir() {
             return Ok(None);
         }
-        let _guard = HomeLock::acquire(&kernels.home)?;
-        let mut registry = Self::load(&kernels.registry())?;
+        let _guard = HomeLock::acquire(&kerns.home)?;
+        let mut registry = Self::load(&kerns.registry())?;
         let removed = registry.unregister_path(project_root);
         if removed.is_some() {
-            registry.save(&kernels.registry())?;
+            registry.save(&kerns.registry())?;
         }
         Ok(removed)
     }
@@ -197,10 +197,10 @@ impl HomeLock {
                     }
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                Err(err) => return Err(KernelError::Io(err)),
+                Err(err) => return Err(KernError::Io(err)),
             }
         }
-        Err(KernelError::Conflict(format!(
+        Err(KernError::Conflict(format!(
             "timed out waiting for registry lock at {}",
             path.display()
         )))
@@ -229,7 +229,7 @@ mod tests {
     #[test]
     fn register_save_load_round_trip() {
         let tmp = tempdir().unwrap();
-        let home = KernelPaths::with_home(tmp.path().join("home"));
+        let home = KernPaths::with_home(tmp.path().join("home"));
         let project = tmp.path().join("proj");
         fs::create_dir_all(&project).unwrap();
 
@@ -251,15 +251,15 @@ mod tests {
     #[test]
     fn concurrent_registrations_do_not_lose_entries() {
         let tmp = tempdir().unwrap();
-        let home = KernelPaths::with_home(tmp.path().join("home"));
+        let home = KernPaths::with_home(tmp.path().join("home"));
         let mut handles = Vec::new();
         for index in 0..8 {
-            let kernels = home.clone();
+            let kerns = home.clone();
             let root = tmp.path().join(format!("proj-{index}"));
             fs::create_dir_all(&root).unwrap();
             handles.push(std::thread::spawn(move || {
                 Registry::register_project_in_home(
-                    &kernels,
+                    &kerns,
                     &format!("prj_{index}"),
                     &format!("proj-{index}"),
                     &root,

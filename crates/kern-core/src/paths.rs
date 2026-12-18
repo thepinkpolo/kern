@@ -4,19 +4,19 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::error::{KernelError, Result};
-use crate::KERNEL_DIR;
+use crate::error::{KernError, Result};
+use crate::KERN_DIR;
 
-/// Machine-level paths under `~/.kernel` (override with `KERNEL_HOME`).
+/// Machine-level paths under `~/.kern` (override with `KERN_HOME`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KernelPaths {
+pub struct KernPaths {
     pub home: PathBuf,
 }
 
-impl KernelPaths {
-    /// Resolve the machine-level KERNEL home.
+impl KernPaths {
+    /// Resolve the machine-level Kern home.
     pub fn resolve() -> Result<Self> {
-        if let Some(custom) = env::var_os("KERNEL_HOME").filter(|v| !v.is_empty()) {
+        if let Some(custom) = env::var_os("KERN_HOME").filter(|v| !v.is_empty()) {
             let path = PathBuf::from(custom);
             let home = if path.is_absolute() {
                 path
@@ -26,12 +26,10 @@ impl KernelPaths {
             return Ok(Self { home });
         }
         let base = directories::BaseDirs::new().ok_or_else(|| {
-            KernelError::Config(
-                "could not determine the user home directory; set KERNEL_HOME".into(),
-            )
+            KernError::Config("could not determine the user home directory; set KERN_HOME".into())
         })?;
         Ok(Self {
-            home: base.home_dir().join(KERNEL_DIR),
+            home: base.home_dir().join(KERN_DIR),
         })
     }
 
@@ -57,7 +55,7 @@ impl KernelPaths {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectPaths {
     pub root: PathBuf,
-    pub kernel_dir: PathBuf,
+    pub kern_dir: PathBuf,
     pub config: PathBuf,
     pub state_dir: PathBuf,
     pub db: PathBuf,
@@ -70,22 +68,22 @@ impl ProjectPaths {
     /// Build the path set for a project root (does not touch the filesystem).
     pub fn new(root: impl AsRef<Path>) -> Self {
         let root = absolutize(root.as_ref());
-        let kernel_dir = root.join(KERNEL_DIR);
+        let kern_dir = root.join(KERN_DIR);
         Self {
-            config: kernel_dir.join("config.toml"),
-            state_dir: kernel_dir.join("state"),
-            db: kernel_dir.join("state").join("kernel.db"),
-            exports_dir: kernel_dir.join("exports"),
-            checkpoints_dir: kernel_dir.join("checkpoints"),
-            plugins_dir: kernel_dir.join("plugins"),
-            kernel_dir,
+            config: kern_dir.join("config.toml"),
+            state_dir: kern_dir.join("state"),
+            db: kern_dir.join("state").join("kern.db"),
+            exports_dir: kern_dir.join("exports"),
+            checkpoints_dir: kern_dir.join("checkpoints"),
+            plugins_dir: kern_dir.join("plugins"),
+            kern_dir,
             root,
         }
     }
 
-    /// Whether this project has the minimum KERNEL layout on disk.
+    /// Whether this project has the minimum Kern layout on disk.
     pub fn is_initialized(&self) -> bool {
-        self.kernel_dir.is_dir()
+        self.kern_dir.is_dir()
     }
 
     /// Walk upwards from `start` to locate an initialized project.
@@ -104,7 +102,7 @@ impl ProjectPaths {
 
     /// Walk upwards and return an error when no initialized project is found.
     pub fn discover_or_err(start: &Path) -> Result<Self> {
-        Self::discover(start)?.ok_or_else(|| KernelError::NotInitialized(absolutize(start)))
+        Self::discover(start)?.ok_or_else(|| KernError::NotInitialized(absolutize(start)))
     }
 
     /// Convert an absolute (or project-relative) path into a normalized
@@ -154,13 +152,13 @@ mod tests {
     fn discovers_project_from_nested_directory() {
         let tmp = tempdir().unwrap();
         let root = tmp.path().join("project");
-        fs::create_dir_all(root.join(".kernel")).unwrap();
+        fs::create_dir_all(root.join(".kern")).unwrap();
         let nested = root.join("a/b/c");
         fs::create_dir_all(&nested).unwrap();
 
         let found = ProjectPaths::discover(&nested).unwrap().unwrap();
         assert_eq!(found.root, root);
-        assert_eq!(found.db, root.join(".kernel/state/kernel.db"));
+        assert_eq!(found.db, root.join(".kern/state/kern.db"));
     }
 
     #[test]
@@ -170,10 +168,10 @@ mod tests {
     }
 
     #[test]
-    fn kernel_home_override_is_absolute() {
+    fn kern_home_override_is_absolute() {
         let tmp = tempdir().unwrap();
         let custom = tmp.path().join("kh");
-        let paths = KernelPaths::with_home(&custom);
+        let paths = KernPaths::with_home(&custom);
         assert_eq!(paths.global_config(), custom.join("config.toml"));
         assert_eq!(paths.registry(), custom.join("registry.json"));
     }

@@ -1,6 +1,6 @@
-//! Read-only diagnostics for KERNEL projects and their environment.
+//! Read-only diagnostics for Kern projects and their environment.
 //!
-//! `kernel doctor` answers four questions without changing anything on disk:
+//! `kern doctor` answers four questions without changing anything on disk:
 //! what is installed, what is configured, what is stale or conflicting, and
 //! where are the gaps between policy expectations and actual enforcement.
 //!
@@ -14,16 +14,16 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use kernel_core::config::{GlobalConfig, ProjectConfig};
-use kernel_core::ids::{now_rfc3339, timestamp_after_seconds, timestamp_days_ago};
-use kernel_core::paths::{paths_equal, KernelPaths, ProjectPaths};
-use kernel_core::registry::Registry;
-use kernel_core::Result;
-use kernel_protocol::capability::{
+use kern_core::config::{GlobalConfig, ProjectConfig};
+use kern_core::ids::{now_rfc3339, timestamp_after_seconds, timestamp_days_ago};
+use kern_core::paths::{paths_equal, KernPaths, ProjectPaths};
+use kern_core::registry::Registry;
+use kern_core::Result;
+use kern_protocol::capability::{
     builtin_adapters, AdapterManifest, Capabilities, Mechanism, Support, Verification,
 };
-use kernel_sdk::{discover_plugins, evaluate_trust, PluginTrust};
-use kernel_storage::{AuditFilter, Store, TaskFilter, SCHEMA_VERSION};
+use kern_sdk::{discover_plugins, evaluate_trust, PluginTrust};
+use kern_storage::{AuditFilter, Store, TaskFilter, SCHEMA_VERSION};
 
 /// Severity of a diagnostic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,16 +87,16 @@ pub struct HarnessStatus {
     pub mcp_client: Support,
     pub hook_config_present: bool,
     pub hook_configs: Vec<ConfigFileStatus>,
-    pub kernel_mcp_configured: bool,
+    pub kern_mcp_configured: bool,
     pub notes: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PolicyEnforcement {
-    /// At least one hook config in the project invokes `kernel hook`.
+    /// At least one hook config in the project invokes `kern hook`.
     HookConfigured,
-    /// Policy rules exist but no KERNEL hook configuration was detected.
+    /// Policy rules exist but no Kern hook configuration was detected.
     AdvisoryOnly,
     /// No policy rules are configured.
     NoPolicies,
@@ -118,7 +118,7 @@ pub struct ProjectReport {
     pub expired_locks: Option<usize>,
     pub open_tasks: Option<usize>,
     pub policy_enforcement: PolicyEnforcement,
-    pub kernel_hook_configured: bool,
+    pub kern_hook_configured: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -132,7 +132,7 @@ pub struct DoctorSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DoctorReport {
     pub generated_at: String,
-    pub kernel_version: String,
+    pub kern_version: String,
     pub home: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectReport>,
@@ -341,7 +341,7 @@ fn inspect_config_file(path: &Path, rel_display: &str) -> (ConfigFileStatus, Opt
             title: "Broken hook configuration".into(),
             message: format!("{rel_display}: {err}"),
             remediation: Some(
-                "Fix the syntax error or remove the broken file; KERNEL will not rewrite harness configs for you."
+                "Fix the syntax error or remove the broken file; Kern will not rewrite harness configs for you."
                     .into(),
             ),
         });
@@ -412,13 +412,13 @@ fn validate_syntax(path: &Path) -> Option<(String, Diagnostic)> {
                     title: "Broken hook configuration".into(),
                     message: format!("{display}: invalid JSON: {err}"),
                     remediation: Some(
-                        "Fix the JSON syntax error or remove the file. KERNEL never rewrites harness configs automatically."
+                        "Fix the JSON syntax error or remove the file. Kern never rewrites harness configs automatically."
                             .into(),
                     ),
                 },
             )),
         }
-    } else if ext == "toml" && name != "kernel-plugin.toml" {
+    } else if ext == "toml" && name != "kern-plugin.toml" {
         let text = match fs::read_to_string(path) {
             Ok(text) => text,
             Err(err) => {
@@ -454,8 +454,8 @@ fn validate_syntax(path: &Path) -> Option<(String, Diagnostic)> {
     }
 }
 
-/// Heuristic detection of a KERNEL MCP server entry in known config files.
-fn kernel_mcp_configured(files: &[PathBuf]) -> bool {
+/// Heuristic detection of a Kern MCP server entry in known config files.
+fn kern_mcp_configured(files: &[PathBuf]) -> bool {
     for path in files {
         let Ok(metadata) = fs::metadata(path) else {
             continue;
@@ -474,7 +474,7 @@ fn kernel_mcp_configured(files: &[PathBuf]) -> bool {
             if let Ok(value) = toml::from_str::<toml::Value>(&text) {
                 if value
                     .get("mcp_servers")
-                    .and_then(|servers| servers.get("kernel"))
+                    .and_then(|servers| servers.get("kern"))
                     .is_some()
                 {
                     return true;
@@ -485,9 +485,9 @@ fn kernel_mcp_configured(files: &[PathBuf]) -> bool {
         if ext == "json" {
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
                 let candidates = [
-                    value.pointer("/mcpServers/kernel"),
-                    value.pointer("/mcp/servers/kernel"),
-                    value.pointer("/servers/kernel"),
+                    value.pointer("/mcpServers/kern"),
+                    value.pointer("/mcp/servers/kern"),
+                    value.pointer("/servers/kern"),
                 ];
                 if candidates.iter().any(|candidate| candidate.is_some()) {
                     return true;
@@ -495,8 +495,8 @@ fn kernel_mcp_configured(files: &[PathBuf]) -> bool {
             }
         }
         // Lenient fallback for JSONC or unusual wrappers: look for both a
-        // "kernel" key/name and an "mcp" reference in the same file.
-        if text.contains("\"kernel\"") && text.to_ascii_lowercase().contains("mcp") {
+        // "kern" key/name and an "mcp" reference in the same file.
+        if text.contains("\"kern\"") && text.to_ascii_lowercase().contains("mcp") {
             return true;
         }
     }
@@ -518,7 +518,7 @@ fn command_invokes_kern_hook(command: &str) -> bool {
             let exe = tokens[index - 1].replace('\\', "/");
             let base = exe.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
             let base = base.strip_suffix(".exe").unwrap_or(&base);
-            if base == "kernel" {
+            if base == "kern" {
                 return true;
             }
         }
@@ -529,7 +529,7 @@ fn command_invokes_kern_hook(command: &str) -> bool {
 /// Structured detection: a valid Claude Code settings JSON with a `PreToolUse`
 /// hook handler whose command invokes `kern hook claude-code`. Passing
 /// substrings in unrelated config files does not count as enforcement.
-fn kernel_hook_configured(project_root: &Path) -> Option<String> {
+fn kern_hook_configured(project_root: &Path) -> Option<String> {
     for rel in claude_code_settings_candidates() {
         let path = project_root.join(rel);
         let Ok(text) = fs::read_to_string(&path) else {
@@ -594,23 +594,23 @@ fn push_diagnostic(
 }
 
 /// Run the read-only doctor using the current process environment.
-pub fn run_doctor(project: Option<&ProjectPaths>, kernels: &KernelPaths) -> Result<DoctorReport> {
+pub fn run_doctor(project: Option<&ProjectPaths>, kerns: &KernPaths) -> Result<DoctorReport> {
     let probe = EnvProbe::from_process();
-    Ok(run_doctor_with_env(project, kernels, &probe))
+    Ok(run_doctor_with_env(project, kerns, &probe))
 }
 
 /// Run the read-only doctor with explicit compiled-in environment probing.
 /// Used by tests to inject a synthetic `PATH` or home directory.
 pub fn run_doctor_with_env(
     project: Option<&ProjectPaths>,
-    kernels: &KernelPaths,
+    kerns: &KernPaths,
     probe: &EnvProbe,
 ) -> DoctorReport {
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
     let generated_at = now_rfc3339();
 
     // ---------------- machine level ----------------
-    let global_config_path = kernels.global_config();
+    let global_config_path = kerns.global_config();
     let global = if global_config_path.exists() {
         match GlobalConfig::load(&global_config_path) {
             Ok(config) => {
@@ -657,7 +657,7 @@ pub fn run_doctor_with_env(
         GlobalConfig::default()
     };
 
-    let registry_path = kernels.registry();
+    let registry_path = kerns.registry();
     if registry_path.exists() {
         match Registry::load(&registry_path) {
             Ok(registry) => {
@@ -716,7 +716,7 @@ pub fn run_doctor_with_env(
                 "project",
                 Severity::Info,
                 "No initialized project discovered",
-                "Run `kernel init` inside a project to enable project diagnostics.",
+                "Run `kern init` inside a project to enable project diagnostics.",
                 None,
             );
         }
@@ -741,7 +741,7 @@ pub fn run_doctor_with_env(
                 expired_locks: None,
                 open_tasks: None,
                 policy_enforcement: PolicyEnforcement::NoPolicies,
-                kernel_hook_configured: false,
+                kern_hook_configured: false,
             };
 
             // Project config
@@ -781,19 +781,19 @@ pub fn run_doctor_with_env(
                     Severity::Error,
                     "Project config is missing",
                     format!("{} does not exist.", project.config.display()),
-                    Some("Restore .kernel/config.toml or re-initialize after removing .kernel (existing source is never touched by init)."),
+                    Some("Restore .kern/config.toml or re-initialize after removing .kern (existing source is never touched by init)."),
                 );
                 ProjectConfig::default()
             };
 
             // Hook detection and policy enforcement expectations
-            let detected_hook = kernel_hook_configured(&project.root);
-            let kernel_hook_detected = detected_hook.is_some();
-            report.kernel_hook_configured = kernel_hook_detected;
+            let detected_hook = kern_hook_configured(&project.root);
+            let kern_hook_detected = detected_hook.is_some();
+            report.kern_hook_configured = kern_hook_detected;
             let has_policies = policy_has_rules(&config);
             if !has_policies {
                 report.policy_enforcement = PolicyEnforcement::NoPolicies;
-            } else if kernel_hook_detected {
+            } else if kern_hook_detected {
                 report.policy_enforcement = PolicyEnforcement::HookConfigured;
                 push_diagnostic(
                     &mut diagnostics,
@@ -816,10 +816,10 @@ pub fn run_doctor_with_env(
                     Severity::Warning,
                     "Policies are advisory only",
                     format!(
-                        "{} policy rule(s) are configured, but no KERNEL hook configuration was detected in this project. MCP policy checks and CLI checks cannot block actions.",
+                        "{} policy rule(s) are configured, but no Kern hook configuration was detected in this project. MCP policy checks and CLI checks cannot block actions.",
                         count_policy_rules(&config)
                     ),
-                    Some("Configure a blocking hook for a capable harness (see `kernel integrate claude-code --print`). Treat KERNEL policies as guardrails, not a sandbox."),
+                    Some("Configure a blocking hook for a capable harness (see `kern integrate claude-code --print`). Treat Kern policies as guardrails, not a sandbox."),
                 );
             }
 
@@ -832,7 +832,7 @@ pub fn run_doctor_with_env(
                     Severity::Error,
                     "Project database is missing",
                     format!("{} does not exist.", project.db.display()),
-                    Some("The database is authoritative. Restore it from backup or re-derive knowledge by re-initializing a fresh .kernel directory."),
+                    Some("The database is authoritative. Restore it from backup or re-derive knowledge by re-initializing a fresh .kern directory."),
                 );
             } else {
                 match Store::open_read_only(&project.db) {
@@ -885,7 +885,7 @@ pub fn run_doctor_with_env(
             "integration",
             Severity::Info,
             "No known agent harness executables found on PATH",
-            "KERNEL still works standalone: knowledge, context packs, policies, tasks, locks and audit are available via CLI and MCP.",
+            "Kern still works standalone: knowledge, context packs, policies, tasks, locks and audit are available via CLI and MCP.",
             None,
         );
     }
@@ -908,8 +908,8 @@ pub fn run_doctor_with_env(
 
     DoctorReport {
         generated_at,
-        kernel_version: kernel_core::VERSION.to_string(),
-        home: kernels.home.to_string_lossy().to_string(),
+        kern_version: kern_core::VERSION.to_string(),
+        home: kerns.home.to_string_lossy().to_string(),
         project: project_report,
         harnesses: harness_statuses,
         diagnostics,
@@ -950,7 +950,7 @@ fn check_schema(store: &Store, report: &mut ProjectReport, diagnostics: &mut Vec
                     format!(
                         "Database schema version {version} is newer than supported version {SCHEMA_VERSION}."
                     ),
-                    Some("Upgrade the KERNEL binary; do not downgrade the database."),
+                    Some("Upgrade the Kern binary; do not downgrade the database."),
                 );
             } else {
                 push_diagnostic(
@@ -962,7 +962,7 @@ fn check_schema(store: &Store, report: &mut ProjectReport, diagnostics: &mut Vec
                     format!(
                         "Database schema version {version} is older than supported version {SCHEMA_VERSION}. Doctor is read-only and did not migrate it."
                     ),
-                    Some("Run any normal KERNEL command that opens the store (for example `kernel status`) to apply migrations."),
+                    Some("Run any normal Kern command that opens the store (for example `kern status`) to apply migrations."),
                 );
             }
         }
@@ -1029,7 +1029,7 @@ fn check_fts(store: &Store, diagnostics: &mut Vec<Diagnostic>) {
             Severity::Error,
             "FTS5 knowledge index is missing",
             "The knowledge_fts virtual table could not be queried.",
-            Some("Restore the database or rebuild the FTS index with `kernel knowledge rebuild-index`."),
+            Some("Restore the database or rebuild the FTS index with `kern knowledge rebuild-index`."),
         );
     }
 }
@@ -1066,7 +1066,7 @@ fn check_knowledge(
             Severity::Warning,
             "No project knowledge recorded",
             "The knowledge table is empty; agents will not receive project intelligence.",
-            Some("Run `kernel index` to scan the project and derive knowledge."),
+            Some("Run `kern index` to scan the project and derive knowledge."),
         );
     } else {
         push_diagnostic(
@@ -1094,13 +1094,13 @@ fn check_knowledge(
                 "{} knowledge entries are marked stale because their source files changed or were removed.",
                 counts.stale
             ),
-            Some("Run `kernel index` to incrementally refresh the index and re-derive knowledge."),
+            Some("Run `kern index` to incrementally refresh the index and re-derive knowledge."),
         );
     }
 
     // Freshness check against context.freshness_days.
     let cutoff = timestamp_days_ago(config.context.freshness_days);
-    match store.list_knowledge(&kernel_storage::KnowledgeFilter {
+    match store.list_knowledge(&kern_storage::KnowledgeFilter {
         include_stale: false,
         ..Default::default()
     }) {
@@ -1120,7 +1120,7 @@ fn check_knowledge(
                         "{old_count} fresh entries were observed more than {} day(s) ago and will be penalized in context ranking.",
                         config.context.freshness_days
                     ),
-                    Some("Review or re-verify stale-by-age knowledge; refresh derived facts with `kernel index`."),
+                    Some("Review or re-verify stale-by-age knowledge; refresh derived facts with `kern index`."),
                 );
             }
         }
@@ -1143,7 +1143,7 @@ fn check_knowledge(
             Severity::Warning,
             "No project files are indexed",
             "The incremental file index is empty.",
-            Some("Run `kernel index` from the project root."),
+            Some("Run `kern index` from the project root."),
         ),
         Ok(count) => {
             report.indexed_files = Some(count);
@@ -1192,7 +1192,7 @@ fn check_exports(project: &ProjectPaths, diagnostics: &mut Vec<Diagnostic>) {
             Severity::Info,
             "No generated exports found",
             "Human-readable Markdown and JSON exports are optional but make knowledge portable and reviewable.",
-            Some("Run `kernel export` to write .kernel/exports/."),
+            Some("Run `kern export` to write .kern/exports/."),
         );
     }
 }
@@ -1227,7 +1227,7 @@ fn check_coordination(
                                 config.coordination.session_stale_seconds,
                                 ids.join(", ")
                             ),
-                            Some("End abandoned sessions with `kernel sessions end <id>` or send a heartbeat with `kernel sessions heartbeat <id>`."),
+                            Some("End abandoned sessions with `kern sessions end <id>` or send a heartbeat with `kern sessions heartbeat <id>`."),
                         );
                     }
                 }
@@ -1260,7 +1260,7 @@ fn check_coordination(
                                 "{} lock(s) are past their expiry time and still stored.",
                                 expired.len()
                             ),
-                            Some("Run `kernel locks expire` to reap expired locks."),
+                            Some("Run `kern locks expire` to reap expired locks."),
                         );
                     }
                     let orphaned: Vec<_> = locks
@@ -1285,7 +1285,7 @@ fn check_coordination(
                                 orphaned.len(),
                                 resources.join(", ")
                             ),
-                            Some("Release these locks with `kernel locks release <resource> --force` after confirming no agent is using them."),
+                            Some("Release these locks with `kern locks release <resource> --force` after confirming no agent is using them."),
                         );
                     }
                 }
@@ -1312,7 +1312,7 @@ fn check_coordination(
                     let unowned: Vec<&str> = tasks
                         .iter()
                         .filter(|task| {
-                            task.status == kernel_core::models::TaskStatus::InProgress
+                            task.status == kern_core::models::TaskStatus::InProgress
                                 && task.owner_session.is_none()
                         })
                         .map(|task| task.id.as_str())
@@ -1325,7 +1325,7 @@ fn check_coordination(
                             Severity::Warning,
                             "In-progress tasks have no owner",
                             format!("{} in-progress task(s) have no owner session: {}", unowned.len(), unowned.join(", ")),
-                            Some("Claim or release these tasks with `kernel tasks claim` / `kernel tasks release`."),
+                            Some("Claim or release these tasks with `kern tasks claim` / `kern tasks release`."),
                         );
                     }
 
@@ -1351,13 +1351,13 @@ fn check_coordination(
                                 orphaned_tasks.len(),
                                 orphaned_tasks.join(", ")
                             ),
-                            Some("Transfer ownership with `kernel tasks handoff` or release with `kernel tasks release --force`."),
+                            Some("Transfer ownership with `kern tasks handoff` or release with `kern tasks release --force`."),
                         );
                     }
 
                     // Overlapping declared files between tasks with different owners
                     let mut conflicts: Vec<String> = Vec::new();
-                    let mut by_file: BTreeMap<&str, Vec<&kernel_core::models::Task>> =
+                    let mut by_file: BTreeMap<&str, Vec<&kern_core::models::Task>> =
                         BTreeMap::new();
                     for task in &tasks {
                         for file in &task.files {
@@ -1386,7 +1386,7 @@ fn check_coordination(
                                 "Multiple non-terminal tasks with different owners declare the same files: {}",
                                 conflicts.join("; ")
                             ),
-                            Some("Coordinate with other sessions or use `kernel tasks list` / messages before editing shared files."),
+                            Some("Coordinate with other sessions or use `kern tasks list` / messages before editing shared files."),
                         );
                     }
                 }
@@ -1440,7 +1440,7 @@ fn check_retention(store: &Store, config: &ProjectConfig, diagnostics: &mut Vec<
                     "{old} of {total} audit records are older than {} day(s). Nothing is deleted automatically.",
                     config.retention.audit_days
                 ),
-                Some("Run `kernel audit prune` to apply configured retention."),
+                Some("Run `kern audit prune` to apply configured retention."),
             );
         }
     }
@@ -1448,7 +1448,7 @@ fn check_retention(store: &Store, config: &ProjectConfig, diagnostics: &mut Vec<
     if let Ok(ended) = store.list_sessions(false, 1000) {
         let old_ended = ended
             .iter()
-            .filter(|s| s.status == kernel_core::models::SessionStatus::Ended)
+            .filter(|s| s.status == kern_core::models::SessionStatus::Ended)
             .filter(|s| s.last_seen_at.as_str() < sessions_cutoff.as_str())
             .count();
         if old_ended > 0 {
@@ -1462,7 +1462,7 @@ fn check_retention(store: &Store, config: &ProjectConfig, diagnostics: &mut Vec<
                     "{old_ended} ended session(s) are older than {} day(s).",
                     config.retention.ended_sessions_days
                 ),
-                Some("Run `kernel audit prune` to apply configured retention."),
+                Some("Run `kern audit prune` to apply configured retention."),
             );
         }
     }
@@ -1502,7 +1502,7 @@ fn check_plugins(project: &ProjectPaths, global: &GlobalConfig, diagnostics: &mu
                     Severity::Info,
                     "Plugin manifest present but not trusted",
                     format!(
-                        "Plugin `{}` is valid but is not enabled/trusted in ~/.kernel/config.toml. No plugin code is executed in Phase 1.",
+                        "Plugin `{}` is valid but is not enabled/trusted in ~/.kern/config.toml. No plugin code is executed in Phase 1.",
                         manifest.id
                     ),
                     Some("Add the plugin id to plugins.trusted and set plugins.enabled = true only after reviewing it."),
@@ -1523,7 +1523,7 @@ fn check_plugins(project: &ProjectPaths, global: &GlobalConfig, diagnostics: &mu
                         .clone()
                         .unwrap_or_else(|| format!("plugin `{display}` could not be loaded"))
                 ),
-                Some("Fix the manifest at .kernel/plugins/<name>/kernel-plugin.toml; invalid plugins are never loaded."),
+                Some("Fix the manifest at .kern/plugins/<name>/kern-plugin.toml; invalid plugins are never loaded."),
             ),
         }
     }
@@ -1545,7 +1545,7 @@ fn check_checkpoints(project: &ProjectPaths, diagnostics: &mut Vec<Diagnostic>) 
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
-            if let Err(err) = kernel_project::load_checkpoint(project, &id) {
+            if let Err(err) = kern_project::load_checkpoint(project, &id) {
                 corrupt.push(format!("{id}: {err}"));
             }
         }
@@ -1558,7 +1558,7 @@ fn check_checkpoints(project: &ProjectPaths, diagnostics: &mut Vec<Diagnostic>) 
             Severity::Warning,
             "Corrupt checkpoint manifests detected",
             corrupt.join("; "),
-            Some("Restore is refused for corrupt checkpoints. Remove the affected .kernel/checkpoints/<id> directory after reviewing it."),
+            Some("Restore is refused for corrupt checkpoints. Remove the affected .kern/checkpoints/<id> directory after reviewing it."),
         );
     }
 }
@@ -1643,7 +1643,7 @@ fn inspect_harness(
     // Deduplicate mcp files before heuristic detection.
     let mut seen = HashSet::new();
     mcp_files.retain(|path| seen.insert(path.clone()));
-    let mcp_configured = kernel_mcp_configured(&mcp_files);
+    let mcp_configured = kern_mcp_configured(&mcp_files);
 
     if installed && !mcp_configured && adapter.mcp.client == Support::Supported {
         push_diagnostic(
@@ -1651,15 +1651,15 @@ fn inspect_harness(
             "mcp_not_configured",
             "integration",
             Severity::Info,
-            &format!("KERNEL MCP is not configured for {}", adapter.display_name),
+            &format!("Kern MCP is not configured for {}", adapter.display_name),
             format!(
-                "{} was found on PATH but no KERNEL MCP server entry was detected in its project or user config.",
+                "{} was found on PATH but no Kern MCP server entry was detected in its project or user config.",
                 executable
                     .as_ref()
                     .map(|p| p.display().to_string())
                     .unwrap_or_else(|| adapter.display_name.clone())
             ),
-            Some("Add a stdio MCP server `kernel` with args `[\"mcp\"]` in the harness config (see docs/guide/mcp.md)."),
+            Some("Add a stdio MCP server `kern` with args `[\"mcp\"]` in the harness config (see docs/guide/mcp.md)."),
         );
     }
     if installed && adapter.capabilities.block_tool_calls == Support::Unsupported {
@@ -1678,7 +1678,7 @@ fn inspect_harness(
         mcp_client: adapter.mcp.client,
         hook_config_present,
         hook_configs,
-        kernel_mcp_configured: mcp_configured,
+        kern_mcp_configured: mcp_configured,
         notes: adapter.notes.clone(),
     }
 }
@@ -1686,10 +1686,10 @@ fn inspect_harness(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernel_core::models::{LockMode, NewAudit, NewKnowledge, NewSession, NewTask};
-    use kernel_core::provenance::{KnowledgeKind, Provenance};
-    use kernel_project::InitOptions;
-    use kernel_storage::Store;
+    use kern_core::models::{LockMode, NewAudit, NewKnowledge, NewSession, NewTask};
+    use kern_core::provenance::{KnowledgeKind, Provenance};
+    use kern_project::InitOptions;
+    use kern_storage::Store;
     use std::fs;
 
     /// Simulate time passing or external state changes between store handles.
@@ -1698,7 +1698,7 @@ mod tests {
         conn.execute_batch(sql).unwrap();
     }
 
-    fn init_project(root: &Path, home: &Path) -> (ProjectPaths, KernelPaths) {
+    fn init_project(root: &Path, home: &Path) -> (ProjectPaths, KernPaths) {
         fs::create_dir_all(root.join("src")).unwrap();
         fs::write(
             root.join("Cargo.toml"),
@@ -1708,15 +1708,15 @@ mod tests {
         fs::write(root.join("src/lib.rs"), "pub fn hi() {}\n").unwrap();
         fs::write(root.join("README.md"), "# Doc Fixture\n\nA test project.\n").unwrap();
         let project = ProjectPaths::new(root);
-        let kernels = KernelPaths::with_home(home);
-        kernel_project::initialize_project(
+        let kerns = KernPaths::with_home(home);
+        kern_project::initialize_project(
             &project,
-            &kernels,
+            &kerns,
             &GlobalConfig::default(),
             &InitOptions::default(),
         )
         .unwrap();
-        (project, kernels)
+        (project, kerns)
     }
 
     fn env_with_path(path_dir: Option<&Path>, home: &Path) -> EnvProbe {
@@ -1733,9 +1733,8 @@ mod tests {
     #[test]
     fn healthy_project_has_no_errors() {
         let tmp = tempfile::tempdir().unwrap();
-        let (project, kernels) = init_project(&tmp.path().join("proj"), &tmp.path().join("home"));
-        let report =
-            run_doctor_with_env(Some(&project), &kernels, &env_with_path(None, tmp.path()));
+        let (project, kerns) = init_project(&tmp.path().join("proj"), &tmp.path().join("home"));
+        let report = run_doctor_with_env(Some(&project), &kerns, &env_with_path(None, tmp.path()));
         assert_eq!(
             report.summary.errors, 0,
             "diagnostics: {:#?}",
@@ -1755,24 +1754,23 @@ mod tests {
     #[test]
     fn doctor_is_read_only() {
         let tmp = tempfile::tempdir().unwrap();
-        let (project, kernels) = init_project(&tmp.path().join("proj"), &tmp.path().join("home"));
+        let (project, kerns) = init_project(&tmp.path().join("proj"), &tmp.path().join("home"));
         let before = fs::read(&project.db).unwrap();
         let before_exports = fs::read(project.exports_dir.join("OVERVIEW.md")).unwrap();
-        let report =
-            run_doctor_with_env(Some(&project), &kernels, &env_with_path(None, tmp.path()));
+        let report = run_doctor_with_env(Some(&project), &kerns, &env_with_path(None, tmp.path()));
         assert!(!report.diagnostics.is_empty());
         let after = fs::read(&project.db).unwrap();
         let after_exports = fs::read(project.exports_dir.join("OVERVIEW.md")).unwrap();
         assert_eq!(before, after, "doctor must not modify the database");
         assert_eq!(before_exports, after_exports);
-        // No unexpected new files under .kernel (WAL/SHM may already exist).
+        // No unexpected new files under .kern (WAL/SHM may already exist).
         let state_files: Vec<String> = fs::read_dir(&project.state_dir)
             .unwrap()
             .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().to_string()))
             .collect();
         for name in &state_files {
             assert!(
-                ["kernel.db", "kernel.db-wal", "kernel.db-shm"].contains(&name.as_str()),
+                ["kern.db", "kern.db-wal", "kern.db-shm"].contains(&name.as_str()),
                 "unexpected state file: {name}"
             );
         }
@@ -1781,22 +1779,20 @@ mod tests {
     #[test]
     fn broken_hook_config_and_policy_hook_detection() {
         let tmp = tempfile::tempdir().unwrap();
-        let (project, kernels) = init_project(&tmp.path().join("proj"), &tmp.path().join("home"));
+        let (project, kerns) = init_project(&tmp.path().join("proj"), &tmp.path().join("home"));
         fs::create_dir_all(project.root.join(".claude")).unwrap();
         fs::write(project.root.join(".claude/settings.json"), "{ not json").unwrap();
-        let report =
-            run_doctor_with_env(Some(&project), &kernels, &env_with_path(None, tmp.path()));
+        let report = run_doctor_with_env(Some(&project), &kerns, &env_with_path(None, tmp.path()));
         assert!(find(&report, "broken_hook_config").is_some());
         assert!(find(&report, "policy_advisory").is_some());
 
-        // Valid config that invokes the KERNEL hook clears the advisory warning.
+        // Valid config that invokes the Kern hook clears the advisory warning.
         fs::write(
             project.root.join(".claude/settings.json"),
-            r#"{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"kernel hook claude-code"}]}]}}"#,
+            r#"{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"kern hook claude-code"}]}]}}"#,
         )
         .unwrap();
-        let report =
-            run_doctor_with_env(Some(&project), &kernels, &env_with_path(None, tmp.path()));
+        let report = run_doctor_with_env(Some(&project), &kerns, &env_with_path(None, tmp.path()));
         assert!(find(&report, "broken_hook_config").is_none());
         assert!(find(&report, "policy_advisory").is_none());
         assert_eq!(
@@ -1808,60 +1804,55 @@ mod tests {
     #[test]
     fn enforcement_detection_requires_structured_claude_pretooluse_hook() {
         let tmp = tempfile::tempdir().unwrap();
-        let (project, kernels) = init_project(&tmp.path().join("proj"), &tmp.path().join("home"));
+        let (project, kerns) = init_project(&tmp.path().join("proj"), &tmp.path().join("home"));
         // Substring in an unrelated config file is not enforcement evidence.
         fs::create_dir_all(project.root.join(".cursor")).unwrap();
         fs::write(
             project.root.join(".cursor/hooks.json"),
-            r#"{"version":1,"hooks":{"preToolUse":[{"command":"kernel hook claude-code"}]}}"#,
+            r#"{"version":1,"hooks":{"preToolUse":[{"command":"kern hook claude-code"}]}}"#,
         )
         .unwrap();
-        let report =
-            run_doctor_with_env(Some(&project), &kernels, &env_with_path(None, tmp.path()));
+        let report = run_doctor_with_env(Some(&project), &kerns, &env_with_path(None, tmp.path()));
         assert!(find(&report, "policy_advisory").is_some());
-        assert!(!report.project.as_ref().unwrap().kernel_hook_configured);
+        assert!(!report.project.as_ref().unwrap().kern_hook_configured);
 
         // A Claude settings file with only SessionStart is not blocking tool enforcement.
         fs::create_dir_all(project.root.join(".claude")).unwrap();
         fs::write(
             project.root.join(".claude/settings.json"),
-            r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"kernel hook claude-code"}]}]}}"#,
+            r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"kern hook claude-code"}]}]}}"#,
         )
         .unwrap();
-        let report =
-            run_doctor_with_env(Some(&project), &kernels, &env_with_path(None, tmp.path()));
+        let report = run_doctor_with_env(Some(&project), &kerns, &env_with_path(None, tmp.path()));
         assert!(find(&report, "policy_advisory").is_some());
 
         // Non-command handler types are ignored.
         fs::write(
             project.root.join(".claude/settings.json"),
-            r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"prompt","command":"kernel hook claude-code"}]}]}}"#,
+            r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"prompt","command":"kern hook claude-code"}]}]}}"#,
         )
         .unwrap();
-        let report =
-            run_doctor_with_env(Some(&project), &kernels, &env_with_path(None, tmp.path()));
+        let report = run_doctor_with_env(Some(&project), &kerns, &env_with_path(None, tmp.path()));
         assert!(find(&report, "policy_advisory").is_some());
 
         // Proper structured PreToolUse command handler counts.
         fs::write(
             project.root.join(".claude/settings.json"),
-            r#"{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"/usr/local/bin/kernel.exe hook claude-code"}]}]}}"#,
+            r#"{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"/usr/local/bin/kern.exe hook claude-code"}]}]}}"#,
         )
         .unwrap();
-        let report =
-            run_doctor_with_env(Some(&project), &kernels, &env_with_path(None, tmp.path()));
+        let report = run_doctor_with_env(Some(&project), &kerns, &env_with_path(None, tmp.path()));
         assert!(find(&report, "policy_hook_detected").is_some());
         assert!(!find(&report, "policy_advisory").is_some());
-        assert!(report.project.as_ref().unwrap().kernel_hook_configured);
+        assert!(report.project.as_ref().unwrap().kern_hook_configured);
     }
 
     #[test]
     fn invalid_project_config_is_an_error() {
         let tmp = tempfile::tempdir().unwrap();
-        let (project, kernels) = init_project(&tmp.path().join("proj"), &tmp.path().join("home"));
+        let (project, kerns) = init_project(&tmp.path().join("proj"), &tmp.path().join("home"));
         fs::write(&project.config, "this is = [not valid toml").unwrap();
-        let report =
-            run_doctor_with_env(Some(&project), &kernels, &env_with_path(None, tmp.path()));
+        let report = run_doctor_with_env(Some(&project), &kerns, &env_with_path(None, tmp.path()));
         assert!(report.has_errors());
         assert!(find(&report, "project_config_invalid").is_some());
     }
@@ -1869,7 +1860,7 @@ mod tests {
     #[test]
     fn stale_knowledge_locks_sessions_and_tasks_are_reported() {
         let tmp = tempfile::tempdir().unwrap();
-        let (project, kernels) = init_project(&tmp.path().join("proj"), &tmp.path().join("home"));
+        let (project, kerns) = init_project(&tmp.path().join("proj"), &tmp.path().join("home"));
         let mut store = Store::open(&project.db).unwrap();
         let session = store
             .register_session(&NewSession::new("claude-code"))
@@ -1936,8 +1927,7 @@ mod tests {
         );
         let _ = task;
 
-        let report =
-            run_doctor_with_env(Some(&project), &kernels, &env_with_path(None, tmp.path()));
+        let report = run_doctor_with_env(Some(&project), &kerns, &env_with_path(None, tmp.path()));
         assert!(find(&report, "stale_knowledge").is_some());
         assert!(find(&report, "stale_sessions").is_some());
         assert!(find(&report, "expired_locks").is_some());
@@ -1952,22 +1942,21 @@ mod tests {
     #[test]
     fn broken_plugin_manifest_is_reported() {
         let tmp = tempfile::tempdir().unwrap();
-        let (project, kernels) = init_project(&tmp.path().join("proj"), &tmp.path().join("home"));
+        let (project, kerns) = init_project(&tmp.path().join("proj"), &tmp.path().join("home"));
         fs::create_dir_all(project.plugins_dir.join("bad")).unwrap();
         fs::write(
-            project.plugins_dir.join("bad/kernel-plugin.toml"),
+            project.plugins_dir.join("bad/kern-plugin.toml"),
             "schema_version = \"99\"\nid = \"Bad ID!\"\nname = \"\"\n",
         )
         .unwrap();
-        let report =
-            run_doctor_with_env(Some(&project), &kernels, &env_with_path(None, tmp.path()));
+        let report = run_doctor_with_env(Some(&project), &kerns, &env_with_path(None, tmp.path()));
         assert!(find(&report, "plugin_invalid").is_some());
     }
 
     #[test]
     fn installed_harness_detected_via_path_probe() {
         let tmp = tempfile::tempdir().unwrap();
-        let (project, kernels) = init_project(&tmp.path().join("proj"), &tmp.path().join("home"));
+        let (project, kerns) = init_project(&tmp.path().join("proj"), &tmp.path().join("home"));
         let bin = tmp.path().join("bin");
         fs::create_dir_all(&bin).unwrap();
         let exe_name = if cfg!(windows) {
@@ -1977,7 +1966,7 @@ mod tests {
         };
         fs::write(bin.join(exe_name), "fake").unwrap();
         let probe = env_with_path(Some(&bin), tmp.path());
-        let report = run_doctor_with_env(Some(&project), &kernels, &probe);
+        let report = run_doctor_with_env(Some(&project), &kerns, &probe);
         let claude = report
             .harnesses
             .iter()
@@ -1991,27 +1980,26 @@ mod tests {
     #[test]
     fn machine_level_mcp_config_is_detected() {
         let tmp = tempfile::tempdir().unwrap();
-        let (project, kernels) = init_project(&tmp.path().join("proj"), &tmp.path().join("home"));
+        let (project, kerns) = init_project(&tmp.path().join("proj"), &tmp.path().join("home"));
         fs::write(
             project.root.join(".mcp.json"),
-            r#"{"mcpServers":{"kernel":{"command":"kernel","args":["mcp"]}}}"#,
+            r#"{"mcpServers":{"kern":{"command":"kern","args":["mcp"]}}}"#,
         )
         .unwrap();
-        let report =
-            run_doctor_with_env(Some(&project), &kernels, &env_with_path(None, tmp.path()));
+        let report = run_doctor_with_env(Some(&project), &kerns, &env_with_path(None, tmp.path()));
         let claude = report
             .harnesses
             .iter()
             .find(|h| h.id == "claude-code")
             .unwrap();
-        assert!(claude.kernel_mcp_configured);
+        assert!(claude.kern_mcp_configured);
     }
 
     #[test]
     fn no_project_still_checks_environment() {
         let tmp = tempfile::tempdir().unwrap();
-        let kernels = KernelPaths::with_home(tmp.path().join("home"));
-        let report = run_doctor_with_env(None, &kernels, &env_with_path(None, tmp.path()));
+        let kerns = KernPaths::with_home(tmp.path().join("home"));
+        let report = run_doctor_with_env(None, &kerns, &env_with_path(None, tmp.path()));
         assert!(report.project.is_none());
         assert!(find(&report, "no_project").is_some());
         assert!(report.summary.errors == 0);
@@ -2020,10 +2008,10 @@ mod tests {
     #[test]
     fn invalid_global_config_is_reported() {
         let tmp = tempfile::tempdir().unwrap();
-        let kernels = KernelPaths::with_home(tmp.path().join("home"));
-        kernels.ensure_home().unwrap();
-        fs::write(kernels.global_config(), "version = [").unwrap();
-        let report = run_doctor_with_env(None, &kernels, &env_with_path(None, tmp.path()));
+        let kerns = KernPaths::with_home(tmp.path().join("home"));
+        kerns.ensure_home().unwrap();
+        fs::write(kerns.global_config(), "version = [").unwrap();
+        let report = run_doctor_with_env(None, &kerns, &env_with_path(None, tmp.path()));
         assert!(find(&report, "global_config_invalid").is_some());
         assert!(report.has_errors());
     }

@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
-/// Unified error type for KERNEL crates.
+/// Unified error type for Kern crates.
 #[derive(Debug, thiserror::Error)]
-pub enum KernelError {
+pub enum KernError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
@@ -21,7 +21,7 @@ pub enum KernelError {
     #[error("storage error: {0}")]
     Storage(String),
 
-    #[error("project is not initialized at {0} (run `kernel init` first)")]
+    #[error("project is not initialized at {0} (run `kern init` first)")]
     NotInitialized(PathBuf),
 
     #[error("project is already initialized at {0}")]
@@ -43,11 +43,11 @@ pub enum KernelError {
     Unsupported(String),
 }
 
-impl From<toml::ser::Error> for KernelError {
+impl From<toml::ser::Error> for KernError {
     fn from(err: toml::ser::Error) -> Self {
-        KernelError::Config(err.to_string())
+        KernError::Config(err.to_string())
     }
 }
 
 /// Convenience result alias used across the workspace.
-pub type Result<T> = std::result::Result<T, KernelError>;
+pub type Result<T> = std::result::Result<T, KernError>;

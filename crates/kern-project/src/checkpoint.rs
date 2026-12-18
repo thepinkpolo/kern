@@ -1,13 +1,13 @@
 //! Explicit, previewable checkpoints for indexed project files.
 //!
 //! A checkpoint copies the current bytes of tracked indexed files into
-//! `.kernel/checkpoints/<id>/files/<relative path>` and records them in
+//! `.kern/checkpoints/<id>/files/<relative path>` and records them in
 //! `manifest.json`. Project source files are never modified when creating a
 //! checkpoint.
 //!
 //! Restoring is strictly two-phase: [`preview_restore`] computes what would be
 //! created, overwritten or left unchanged, and [`apply_restore`] applies that
-//! preview. KERNEL never deletes extra files and never overwrites silently:
+//! preview. Kern never deletes extra files and never overwrites silently:
 //! callers (the CLI) must show the preview to the user and only call
 //! `apply_restore` after explicit consent.
 
@@ -17,10 +17,10 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use kernel_core::ids::{new_id, now_rfc3339, sha256_hex};
-use kernel_core::paths::ProjectPaths;
-use kernel_core::{KernelError, Result};
-use kernel_storage::Store;
+use kern_core::ids::{new_id, now_rfc3339, sha256_hex};
+use kern_core::paths::ProjectPaths;
+use kern_core::{KernError, Result};
+use kern_storage::Store;
 
 const CHECKPOINT_SCHEMA_VERSION: u32 = 1;
 const MAX_ID_LEN: usize = 128;
@@ -141,11 +141,11 @@ pub fn create_checkpoint(
                 break;
             }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(KernelError::Io(err)),
+            Err(err) => return Err(KernError::Io(err)),
         }
     }
     let Some(checkpoint_dir) = checkpoint_dir else {
-        return Err(KernelError::Storage(
+        return Err(KernError::Storage(
             "could not allocate a unique checkpoint id".into(),
         ));
     };
@@ -163,7 +163,7 @@ pub fn create_checkpoint(
             Ok(meta) if meta.is_file() => source,
             Ok(_) => continue,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(KernelError::Io(err)),
+            Err(err) => return Err(KernError::Io(err)),
         };
         let bytes = fs::read(&source)?;
         let digest = sha256_hex(&bytes);
@@ -222,7 +222,7 @@ pub fn list_checkpoints(project: &ProjectPaths) -> Result<Vec<CheckpointSummary>
         };
         let manifest = read_manifest_file(&manifest_path)?;
         if manifest.id != dir_name {
-            return Err(KernelError::Storage(format!(
+            return Err(KernError::Storage(format!(
                 "checkpoint manifest {} declares id `{}` but lives in directory `{dir_name}`",
                 manifest_path.display(),
                 manifest.id
@@ -252,11 +252,11 @@ pub fn load_checkpoint(project: &ProjectPaths, id: &str) -> Result<CheckpointMan
     validate_checkpoint_id(id)?;
     let manifest_path = project.checkpoints_dir.join(id).join("manifest.json");
     if !manifest_path.is_file() {
-        return Err(KernelError::NotFound(format!("checkpoint `{id}`")));
+        return Err(KernError::NotFound(format!("checkpoint `{id}`")));
     }
     let manifest = read_manifest_file(&manifest_path)?;
     if manifest.id != id {
-        return Err(KernelError::Storage(format!(
+        return Err(KernError::Storage(format!(
             "checkpoint manifest {} declares id `{}` but was loaded as `{id}`",
             manifest_path.display(),
             manifest.id
@@ -299,7 +299,7 @@ pub fn preview_restore(project: &ProjectPaths, id: &str) -> Result<RestorePrevie
                 }
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => (RestoreAction::Create, None),
-            Err(err) => return Err(KernelError::Io(err)),
+            Err(err) => return Err(KernError::Io(err)),
         };
         match action {
             RestoreAction::Create => create_count += 1,
@@ -341,13 +341,13 @@ pub fn apply_restore(
 ) -> Result<RestoreResult> {
     validate_checkpoint_id(id)?;
     if preview.checkpoint_id != id {
-        return Err(KernelError::InvalidInput(format!(
+        return Err(KernError::InvalidInput(format!(
             "restore preview belongs to checkpoint `{}` but was applied to `{id}`",
             preview.checkpoint_id
         )));
     }
     if !preview.missing_snapshot_files.is_empty() {
-        return Err(KernelError::Conflict(format!(
+        return Err(KernError::Conflict(format!(
             "checkpoint `{id}` is missing {} snapshot blob(s) ({}); refusing a partial restore",
             preview.missing_snapshot_files.len(),
             preview.missing_snapshot_files.join(", ")
@@ -369,7 +369,7 @@ pub fn apply_restore(
                 && actual_current_sha.as_deref() != entry.current_sha256.as_deref())
             || (entry.action == RestoreAction::Create && actual_current_sha.is_some());
         if stale {
-            return Err(KernelError::Conflict(format!(
+            return Err(KernError::Conflict(format!(
                 "restore preview is stale for `{}`: the file changed since the preview was generated; run preview again",
                 entry.path
             )));
@@ -381,14 +381,14 @@ pub fn apply_restore(
             RestoreAction::Create | RestoreAction::Overwrite => {
                 let blob = relative_to_fs(&files_dir, &entry.path)?;
                 let bytes = fs::read(&blob).map_err(|err| {
-                    KernelError::Storage(format!(
+                    KernError::Storage(format!(
                         "snapshot blob for `{}` is missing or unreadable in checkpoint `{id}`: {err}",
                         entry.path
                     ))
                 })?;
                 let actual = sha256_hex(&bytes);
                 if actual != entry.snapshot_sha256 {
-                    return Err(KernelError::Storage(format!(
+                    return Err(KernError::Storage(format!(
                         "snapshot blob for `{}` does not match its recorded SHA-256 (expected {}, got {actual})",
                         entry.path, entry.snapshot_sha256
                     )));
@@ -414,7 +414,7 @@ pub fn apply_restore(
                 .iter()
                 .find(|entry| entry.path == rel_path)
                 .ok_or_else(|| {
-                    KernelError::InvalidInput(format!(
+                    KernError::InvalidInput(format!(
                         "restore preview is missing an entry for `{rel_path}`"
                     ))
                 })?;
@@ -423,7 +423,7 @@ pub fn apply_restore(
             if actual_action != preview_entry.action
                 || actual_current != preview_entry.current_sha256
             {
-                return Err(KernelError::Conflict(format!(
+                return Err(KernError::Conflict(format!(
                     "restore preview became stale for `{rel_path}` during restore; run preview again"
                 )));
             }
@@ -438,16 +438,16 @@ pub fn apply_restore(
                         .open(&target)
                         .map_err(|err| {
                             if err.kind() == std::io::ErrorKind::AlreadyExists {
-                                KernelError::Conflict(format!(
+                                KernError::Conflict(format!(
                                     "restore target `{rel_path}` was created concurrently; run preview again"
                                 ))
                             } else {
-                                KernelError::Io(err)
+                                KernError::Io(err)
                             }
                         })?;
                     rollback.push((target.clone(), None));
-                    file.write_all(&bytes).map_err(KernelError::Io)?;
-                    file.flush().map_err(KernelError::Io)?;
+                    file.write_all(&bytes).map_err(KernError::Io)?;
+                    file.flush().map_err(KernError::Io)?;
                 }
                 RestoreAction::Overwrite => {
                     let previous = fs::read(&target).ok();
@@ -466,7 +466,7 @@ pub fn apply_restore(
                     fs::write(&tmp, &bytes)?;
                     if let Err(err) = fs::rename(&tmp, &target) {
                         let _ = fs::remove_file(&tmp);
-                        return Err(KernelError::Io(err));
+                        return Err(KernError::Io(err));
                     }
                     rollback.push((target.clone(), previous));
                 }
@@ -512,7 +512,7 @@ fn validate_checkpoint_id(id: &str) -> Result<()> {
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
     {
-        return Err(KernelError::InvalidInput(format!(
+        return Err(KernError::InvalidInput(format!(
             "invalid checkpoint id `{id}`"
         )));
     }
@@ -521,19 +521,19 @@ fn validate_checkpoint_id(id: &str) -> Result<()> {
 
 fn read_manifest_file(path: &Path) -> Result<CheckpointManifest> {
     let text = fs::read_to_string(path).map_err(|err| {
-        KernelError::Storage(format!(
+        KernError::Storage(format!(
             "could not read checkpoint manifest {}: {err}",
             path.display()
         ))
     })?;
     let manifest: CheckpointManifest = serde_json::from_str(&text).map_err(|err| {
-        KernelError::Storage(format!(
+        KernError::Storage(format!(
             "corrupt checkpoint manifest {}: {err}",
             path.display()
         ))
     })?;
     if manifest.schema_version != CHECKPOINT_SCHEMA_VERSION {
-        return Err(KernelError::Storage(format!(
+        return Err(KernError::Storage(format!(
             "checkpoint manifest {} uses unsupported schema version {} (supported: {})",
             path.display(),
             manifest.schema_version,
@@ -543,13 +543,13 @@ fn read_manifest_file(path: &Path) -> Result<CheckpointManifest> {
     validate_checkpoint_id(&manifest.id)?;
     for file in &manifest.files {
         validate_relative_path(&file.path).map_err(|err| {
-            KernelError::Storage(format!(
+            KernError::Storage(format!(
                 "checkpoint manifest {} contains an unsafe file path: {err}",
                 path.display()
             ))
         })?;
         if file.sha256.len() != 64 || !file.sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err(KernelError::Storage(format!(
+            return Err(KernError::Storage(format!(
                 "checkpoint manifest {} contains an invalid SHA-256 for `{}`",
                 path.display(),
                 file.path
@@ -563,14 +563,14 @@ fn read_manifest_file(path: &Path) -> Result<CheckpointManifest> {
 /// that cannot escape the directory it is joined to.
 fn validate_relative_path(path: &str) -> Result<()> {
     if path.is_empty() || path.starts_with('/') || path.contains('\\') || path.contains('\0') {
-        return Err(KernelError::InvalidInput(format!(
+        return Err(KernError::InvalidInput(format!(
             "unsafe relative path `{path}`"
         )));
     }
     for component in path.split('/') {
         if component.is_empty() || component == "." || component == ".." || component.contains(':')
         {
-            return Err(KernelError::InvalidInput(format!(
+            return Err(KernError::InvalidInput(format!(
                 "unsafe relative path `{path}`"
             )));
         }
@@ -581,7 +581,7 @@ fn validate_relative_path(path: &str) -> Result<()> {
             .components()
             .any(|component| !matches!(component, Component::Normal(_)))
     {
-        return Err(KernelError::InvalidInput(format!(
+        return Err(KernError::InvalidInput(format!(
             "unsafe relative path `{path}`"
         )));
     }
@@ -619,7 +619,7 @@ fn is_link_like(metadata: &fs::Metadata) -> bool {
 fn safe_project_target(root: &Path, rel: &str) -> Result<PathBuf> {
     let target = relative_to_fs(root, rel)?;
     let canonical_root = fs::canonicalize(root).map_err(|err| {
-        KernelError::Storage(format!(
+        KernError::Storage(format!(
             "cannot resolve project root {}: {err}",
             root.display()
         ))
@@ -630,26 +630,26 @@ fn safe_project_target(root: &Path, rel: &str) -> Result<PathBuf> {
         match fs::symlink_metadata(&current) {
             Ok(metadata) => {
                 if is_link_like(&metadata) {
-                    return Err(KernelError::InvalidInput(format!(
+                    return Err(KernError::InvalidInput(format!(
                         "refusing to restore `{rel}` through symlinked or reparse-point path component `{}`",
                         current.display()
                     )));
                 }
                 let canonical = fs::canonicalize(&current).map_err(|err| {
-                    KernelError::Storage(format!(
+                    KernError::Storage(format!(
                         "cannot resolve restore target {}: {err}",
                         current.display()
                     ))
                 })?;
                 if !canonical.starts_with(&canonical_root) {
-                    return Err(KernelError::InvalidInput(format!(
+                    return Err(KernError::InvalidInput(format!(
                         "refusing to restore `{rel}`: path resolves outside the project root"
                     )));
                 }
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => {
-                return Err(KernelError::Storage(format!(
+                return Err(KernError::Storage(format!(
                     "cannot inspect restore target {}: {err}",
                     current.display()
                 )))
@@ -674,7 +674,7 @@ fn current_restore_state(
             }
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok((RestoreAction::Create, None)),
-        Err(err) => Err(KernelError::Storage(format!(
+        Err(err) => Err(KernError::Storage(format!(
             "cannot inspect restore target {}: {err}",
             target.display()
         ))),
@@ -684,8 +684,8 @@ fn current_restore_state(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernel_core::models::{FileToIndex, IndexedFile};
-    use kernel_storage::Store;
+    use kern_core::models::{FileToIndex, IndexedFile};
+    use kern_storage::Store;
     use std::collections::BTreeMap;
     use tempfile::tempdir;
 
@@ -714,7 +714,7 @@ mod tests {
     fn setup() -> (tempfile::TempDir, ProjectPaths, Store) {
         let tmp = tempdir().unwrap();
         let root = tmp.path().join("proj");
-        fs::create_dir_all(root.join(".kernel")).unwrap();
+        fs::create_dir_all(root.join(".kern")).unwrap();
         let project = ProjectPaths::new(&root);
         fs::create_dir_all(&project.checkpoints_dir).unwrap();
         let store = Store::open(&project.db).unwrap();
@@ -907,12 +907,12 @@ mod tests {
         }
         assert!(matches!(
             load_checkpoint(&project, "ckpt_does_not_exist").unwrap_err(),
-            KernelError::NotFound(_)
+            KernError::NotFound(_)
         ));
 
         let preview = preview_restore(&project, &manifest.id).unwrap();
         let err = apply_restore(&project, "ckpt_other123456", &preview).unwrap_err();
-        assert!(matches!(err, KernelError::InvalidInput(_)));
+        assert!(matches!(err, KernError::InvalidInput(_)));
     }
 
     #[test]
@@ -951,7 +951,7 @@ mod tests {
             .unwrap();
             let err = load_checkpoint(&project, &manifest.id).unwrap_err();
             assert!(
-                matches!(err, KernelError::Storage(_)),
+                matches!(err, KernError::Storage(_)),
                 "unsafe path `{unsafe_path}` should be rejected, got {err:?}"
             );
         }
@@ -974,7 +974,7 @@ mod tests {
             current_sha256: None,
         });
         let err = apply_restore(&project, &manifest.id, &bad_preview).unwrap_err();
-        assert!(matches!(err, KernelError::InvalidInput(_)));
+        assert!(matches!(err, KernError::InvalidInput(_)));
         assert!(!project.root.parent().unwrap().join("evil.txt").exists());
     }
 
@@ -1008,7 +1008,7 @@ mod tests {
         // Applying an incomplete preview must refuse rather than silently
         // performing a partial restore.
         let err = apply_restore(&project, &manifest.id, &preview).unwrap_err();
-        assert!(matches!(err, KernelError::Conflict(_)));
+        assert!(matches!(err, KernError::Conflict(_)));
         assert!(err.to_string().contains("missing"));
         assert_eq!(fs::read(project.root.join("a.rs")).unwrap(), b"changed\n");
         assert!(!project.root.join("b.rs").exists());
@@ -1027,7 +1027,7 @@ mod tests {
         // File changes again after preview was generated.
         write(&project.root, "a.rs", b"newer user edit\n");
         let err = apply_restore(&project, &manifest.id, &preview).unwrap_err();
-        assert!(matches!(err, KernelError::Conflict(_)));
+        assert!(matches!(err, KernError::Conflict(_)));
         assert!(err.to_string().contains("stale"));
         assert_eq!(
             fs::read(project.root.join("a.rs")).unwrap(),
@@ -1062,7 +1062,7 @@ mod tests {
         fs::write(outside.join("secret.txt"), b"outside modified\n").unwrap();
         let preview = preview_restore(&project, &manifest.id).unwrap();
         let err = apply_restore(&project, &manifest.id, &preview).unwrap_err();
-        assert!(matches!(err, KernelError::InvalidInput(_)));
+        assert!(matches!(err, KernError::InvalidInput(_)));
         assert_eq!(
             fs::read(outside.join("secret.txt")).unwrap(),
             b"outside modified\n"
@@ -1089,7 +1089,7 @@ mod tests {
         )
         .unwrap();
         let err = apply_restore(&project, &manifest.id, &preview).unwrap_err();
-        assert!(matches!(err, KernelError::Storage(_)));
+        assert!(matches!(err, KernError::Storage(_)));
         assert!(err.to_string().contains("does not match"));
         // Target was not overwritten.
         assert_eq!(fs::read(project.root.join("a.rs")).unwrap(), b"changed\n");
@@ -1102,7 +1102,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("manifest.json"), "{ not json").unwrap();
         let err = list_checkpoints(&project).unwrap_err();
-        assert!(matches!(err, KernelError::Storage(_)));
+        assert!(matches!(err, KernError::Storage(_)));
         assert!(err.to_string().contains("ckpt_broken12345"));
     }
 }

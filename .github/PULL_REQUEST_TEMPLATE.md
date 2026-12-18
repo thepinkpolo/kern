@@ -14,7 +14,7 @@
 - [ ] No capability, compatibility, performance or token-saving claim is
       unverified; harness claims cite official docs and update `checked_on`.
 - [ ] No placeholder implementation is presented as complete.
-- [ ] `kernel init` still does not modify application source or harness configs.
+- [ ] `kern init` still does not modify application source or harness configs.
 - [ ] New stored content respects provenance, redaction and the
       critical-only-from-trusted invariant.
 - [ ] Destructive operations remain previewable and explicitly confirmed.

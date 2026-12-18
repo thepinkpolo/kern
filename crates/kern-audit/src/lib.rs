@@ -1,8 +1,8 @@
-//! Audit trail helpers for KERNEL: recording, summaries, JSONL export and
+//! Audit trail helpers for Kern: recording, summaries, JSONL export and
 //! retention pruning.
 //!
 //! Audit records live in the project's authoritative SQLite store through
-//! `kernel-storage`. This crate only adds the higher-level operations used by
+//! `kern-storage`. This crate only adds the higher-level operations used by
 //! the CLI and adapters; it never exposes secret redaction itself, so callers
 //! must redact sensitive values in `details`, `subject` and `actor` before
 //! recording them.
@@ -11,11 +11,11 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use kernel_core::config::RetentionSection;
-use kernel_core::ids::timestamp_days_ago;
-use kernel_core::models::{AuditOutcome, AuditRecord, NewAudit};
-use kernel_core::Result;
-use kernel_storage::{AuditFilter, Store};
+use kern_core::config::RetentionSection;
+use kern_core::ids::timestamp_days_ago;
+use kern_core::models::{AuditOutcome, AuditRecord, NewAudit};
+use kern_core::Result;
+use kern_storage::{AuditFilter, Store};
 
 /// Upper bound on rows retrieved for a summary. Large enough that a local
 /// project audit trail is summarized completely in practice.
@@ -119,7 +119,7 @@ pub fn prune_by_retention(store: &Store, config: &RetentionSection) -> Result<Pr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kernel_core::models::{NewSession, NewUsage};
+    use kern_core::models::{NewSession, NewUsage};
     use serde_json::json;
 
     fn mem_store() -> Store {

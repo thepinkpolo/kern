@@ -4,8 +4,8 @@
 //! the mechanism is documented or was directly observed, `Support::Partial`
 //! means it covers only part of the behavior or carries caveats described in
 //! `notes`, `Support::Unsupported` means the harness documents no such
-//! mechanism, and `Support::Unknown` means KERNEL has no verified evidence.
-//! `runtime_tested` stays `false` for built-in manifests until the KERNEL
+//! mechanism, and `Support::Unknown` means Kern has no verified evidence.
+//! `runtime_tested` stays `false` for built-in manifests until the Kern
 //! adapter itself has been exercised end to end against that harness.
 
 use serde::{Deserialize, Serialize};
@@ -38,7 +38,7 @@ impl fmt::Display for Support {
     }
 }
 
-/// Integration mechanism a harness exposes to KERNEL.
+/// Integration mechanism a harness exposes to Kern.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mechanism {
@@ -208,7 +208,7 @@ fn all_unknown() -> Capabilities {
     Capabilities::default()
 }
 
-/// Built-in capability manifests for the harnesses KERNEL knows about.
+/// Built-in capability manifests for the harnesses Kern knows about.
 ///
 /// All entries were checked on 2026-12-18 against official documentation or a
 /// directly observed release, and none claims `runtime_tested`.
@@ -364,7 +364,7 @@ pub fn builtin_adapters() -> Vec<AdapterManifest> {
             transcript_locations: Vec::new(),
             notes: text(
                 "Docs-based verification from the official hooks and MCP documentation; the \
-                 KERNEL adapter has not been run against a live binary. BeforeTool can deny, and \
+                 Kern adapter has not been run against a live binary. BeforeTool can deny, and \
                  its hookSpecificOutput.tool_input modifies tool input; context injection, \
                  PreCompact hooks and transcript access are documented. No stable default \
                  transcript path was verified for this manifest.",

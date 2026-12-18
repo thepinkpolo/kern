@@ -3,10 +3,10 @@ use std::collections::BTreeMap;
 use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 
-use kernel_core::ids::{new_id, now_rfc3339, sha256_hex};
-use kernel_core::models::{KnowledgeEntry, NewKnowledge};
-use kernel_core::provenance::{KnowledgeKind, Provenance};
-use kernel_core::{KernelError, Result};
+use kern_core::ids::{new_id, now_rfc3339, sha256_hex};
+use kern_core::models::{KnowledgeEntry, NewKnowledge};
+use kern_core::provenance::{KnowledgeKind, Provenance};
+use kern_core::{KernError, Result};
 
 use crate::{map_sqlite, parse_enum, parse_string_vec, Store};
 
@@ -43,7 +43,7 @@ impl KnowledgeFilter {
     }
 }
 
-/// Aggregate knowledge counts used by `kernel status` and exports.
+/// Aggregate knowledge counts used by `kern status` and exports.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct KnowledgeCounts {
     pub total: i64,
@@ -88,17 +88,17 @@ fn validate_entry_fields(
     confidence: f64,
 ) -> Result<()> {
     if title.trim().is_empty() {
-        return Err(KernelError::InvalidInput(
+        return Err(KernError::InvalidInput(
             "knowledge title must not be empty".into(),
         ));
     }
     if content.trim().is_empty() {
-        return Err(KernelError::InvalidInput(
+        return Err(KernError::InvalidInput(
             "knowledge content must not be empty".into(),
         ));
     }
     if !confidence.is_finite() || !(0.0..=1.0).contains(&confidence) {
-        return Err(KernelError::InvalidInput(format!(
+        return Err(KernError::InvalidInput(format!(
             "confidence must be between 0 and 1, got {confidence}"
         )));
     }
@@ -108,7 +108,7 @@ fn validate_entry_fields(
             Provenance::VerifiedFact | Provenance::UserConfirmed
         )
     {
-        return Err(KernelError::InvalidInput(format!(
+        return Err(KernError::InvalidInput(format!(
             "only verified facts or user-confirmed knowledge may be critical (got provenance `{provenance}`)"
         )));
     }
@@ -184,7 +184,7 @@ impl Store {
             .map_err(map_sqlite)?;
 
         self.get_knowledge(&id)?
-            .ok_or_else(|| KernelError::Storage("inserted knowledge disappeared".into()))
+            .ok_or_else(|| KernError::Storage("inserted knowledge disappeared".into()))
     }
 
     pub fn get_knowledge(&self, id: &str) -> Result<Option<KnowledgeEntry>> {
@@ -238,13 +238,13 @@ impl Store {
             )
             .map_err(map_sqlite)?;
         if changed == 0 {
-            return Err(KernelError::NotFound(format!(
+            return Err(KernError::NotFound(format!(
                 "knowledge entry `{}`",
                 entry.id
             )));
         }
         self.get_knowledge(&entry.id)?
-            .ok_or_else(|| KernelError::Storage("updated knowledge disappeared".into()))
+            .ok_or_else(|| KernError::Storage("updated knowledge disappeared".into()))
     }
 
     pub fn delete_knowledge(&self, id: &str) -> Result<bool> {

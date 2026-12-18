@@ -1,8 +1,8 @@
 use rusqlite::{params, OptionalExtension, Row};
 
-use kernel_core::ids::now_rfc3339;
-use kernel_core::models::{NewUsage, UsageEvent, UsageSummary};
-use kernel_core::{KernelError, Result};
+use kern_core::ids::now_rfc3339;
+use kern_core::models::{NewUsage, UsageEvent, UsageSummary};
+use kern_core::{KernError, Result};
 
 use crate::{map_sqlite, parse_json, Store};
 
@@ -28,12 +28,12 @@ impl Store {
     /// in separate columns; they are never merged into a single claim.
     pub fn record_usage(&self, input: &NewUsage) -> Result<UsageEvent> {
         if input.operation.trim().is_empty() {
-            return Err(KernelError::InvalidInput(
+            return Err(KernError::InvalidInput(
                 "usage operation must not be empty".into(),
             ));
         }
         if input.bytes_returned < 0 || input.overhead_bytes < 0 {
-            return Err(KernelError::InvalidInput(
+            return Err(KernError::InvalidInput(
                 "byte counts must not be negative".into(),
             ));
         }
@@ -94,7 +94,7 @@ impl Store {
     }
 
     /// Aggregate usage. Each event's `estimated_tokens_saved` is already an
-    /// estimate net of KERNEL's own framing overhead (see `kernel-context`), so
+    /// estimate net of Kern's own framing overhead (see `kern-context`), so
     /// `net_estimated_tokens_saved` sums those net estimates without deducting
     /// overhead a second time. `overhead_bytes` is reported separately for
     /// transparency.
