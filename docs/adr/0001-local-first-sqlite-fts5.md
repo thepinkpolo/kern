@@ -6,7 +6,7 @@
 
 ## Context
 
-KERNEL needs persistent project intelligence, coordination state, audit and
+Kern needs persistent project intelligence, coordination state, audit and
 usage records that work offline, across Windows/macOS/Linux, without mandatory
 cloud services or accounts. Knowledge must be structured, queryable by
 relevance, and portable via explicit exports.
@@ -24,7 +24,7 @@ relevance, and portable via explicit exports.
 
 ## Decision
 
-Use one SQLite database per project at `.kernel/state/kernel.db` via
+Use one SQLite database per project at `.kern/state/kern.db` via
 `rusqlite` (`bundled`, `cache`, default features off). Schema migrations are
 tracked with `PRAGMA user_version`; newer databases are rejected rather than
 modified. FTS5 indexes knowledge with triggers and safe prefix-token queries.
@@ -38,9 +38,9 @@ Tests assert the FTS table works and can be rebuilt.
 
 - Positive: transactional multi-step operations (task+dependencies, locks),
   fast local retrieval, concurrency via WAL + busy timeout, straightforward
-  backups (copy `.kernel/`).
+  backups (copy `.kern/`).
 - Negative: binary files are not reviewable in Git, so derived exports exist
   for human/portable use. Concurrent migration races are avoided by running
   migrations immediately on open inside an immediate transaction.
-- Neutral: machine-level state stays in `~/.kernel/` and never holds project
+- Neutral: machine-level state stays in `~/.kern/` and never holds project
   knowledge.

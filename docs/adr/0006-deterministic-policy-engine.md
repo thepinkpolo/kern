@@ -13,7 +13,7 @@ vary and can fail open. Policy decisions need to be explainable and auditable.
 
 ## Decision
 
-- `kernel-policy` evaluates a pure `Action { kind, target }` against
+- `kern-policy` evaluates a pure `Action { kind, target }` against
   `PolicySection` config:
   - built-in lists: `protected_paths` (write/delete deny), `restricted_commands`
     (deny), `approval_commands` (require approval), `restricted_dependencies`

@@ -20,11 +20,11 @@
 | `sha2` + `hex` | 0.10 / 0.4.3 | MIT OR Apache-2.0 | 1.41 / 1.60 | **Adopted** | File content hashing for incremental index and checkpoint verification. |
 | `walkdir` | 2.5 | Unlicense OR MIT | 1.52 | **Adopted** | Deterministic directory traversal with symlink control. |
 | `tempfile` + `insta` (dev) | 3.27 / 1.49 | MIT OR Apache-2.0 / Apache-2.0 | 1.63 / 1.66 | **Adopted** | Isolated filesystem tests and snapshot tests for protocol output. |
-| `gix` | 0.91.0 | MIT OR Apache-2.0 | 1.95 | **Deferred** | Heavy build/API surface for Phase 1. Git baseline only needs branch, HEAD and worktree detection, which KERNEL reads read-only from `.git` without spawning git. Revisit when commit-history indexing lands. |
+| `gix` | 0.91.0 | MIT OR Apache-2.0 | 1.95 | **Deferred** | Heavy build/API surface for Phase 1. Git baseline only needs branch, HEAD and worktree detection, which Kern reads read-only from `.git` without spawning git. Revisit when commit-history indexing lands. |
 | `tree-sitter` (+ grammar) | 0.27.3 / 0.24.2 | MIT | 1.90 | **Deferred** | Adds C toolchain/grammar ABI coupling. Phase 1 language detection and manifest parsing are deterministic and dependency-free. Revisit for AST-aware analysis. |
 | `notify` | 9.0.0 | CC0-1.0 | 1.91 | **Deferred** | No background daemon in Phase 1; refresh is explicit. Platform watcher quirks need dedicated cross-platform testing. |
 | `tokio` | 1.54.2 | MIT | 1.85 | **Not needed in Phase 1** | All Phase 1 operations are short-lived synchronous stdio/CLI calls. Revisit with HTTP MCP transport. |
-| `rmcp` | 3.16.0 | Apache-2.0 | 1.88 | **Deferred** | Evaluated for the MCP server. KERNEL's Phase 1 surface is a small synchronous stdio tool/resource server; implementing the dual-era protocol directly (see ADR-0004) avoids an async runtime and rapid 3.x cadence churn. Revisit for Streamable HTTP/OAuth or typed client generation. |
+| `rmcp` | 3.16.0 | Apache-2.0 | 1.88 | **Deferred** | Evaluated for the MCP server. Kern's Phase 1 surface is a small synchronous stdio tool/resource server; implementing the dual-era protocol directly (see ADR-0004) avoids an async runtime and rapid 3.x cadence churn. Revisit for Streamable HTTP/OAuth or typed client generation. |
 | `criterion` | 0.8.2 | Apache-2.0 OR MIT | 1.86 | **Deferred** | Only add with actual benchmark harnesses; no benchmark numbers are published yet. |
 | VitePress | 1.6.4 (npm) | MIT | Node 18+ (v1) | **Adopted for docs** | Stable docs site builds in CI; avoid 2.0 alpha. |
 
@@ -37,7 +37,7 @@
 - `rusqlite` feature `bundled` enables `libsqlite3-sys/bundled`, which
   unconditionally compiles SQLite with `-DSQLITE_ENABLE_FTS5` among other
   options.
-- Therefore KERNEL pins:
+- Therefore Kern pins:
   ```toml
   rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache"] }
   ```

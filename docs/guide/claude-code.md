@@ -7,35 +7,42 @@ official documentation (2026-12-18):
 - MCP: `https://code.claude.com/docs/en/mcp`
 - Memory: `https://code.claude.com/docs/en/memory`
 
-`kernel-adapter-claude-code` has automated tests for hook payload normalization
-and response shapes. `runtime_tested` remains `false` in the capability registry
-until a live end-to-end session test is recorded (see backlog).
+`kern-adapter-claude-code` has unit tests for hook payload normalization and
+response shapes, and the CLI integration suite drives `kern hook claude-code`
+as a subprocess. **Live verification (2026-12-18):** the MCP server was added
+as a local MCP server via the real Claude Code 2.1.352 CLI in an isolated
+config directory and `claude mcp list` reported `kern ... ✔ Connected`.
+`runtime_tested` remains `false` in the capability registry because live hook
+execution inside a real Claude Code session (model-driven tool calls through
+`PreToolUse`) has not been recorded yet; see the backlog.
 
-## What KERNEL uses
+## What Kern uses
 
-| Claude Code event | KERNEL behaviour |
+| Claude Code event | Kern behaviour |
 | --- | --- |
 | `PreToolUse` | Normalizes the tool input, maps shell/write/delete/deploy tools to a policy action, evaluates deterministic policy, records an audit entry, and returns `permissionDecision` `deny` or `ask` when a rule matches. Safe actions produce no output (Claude Code's own permission flow continues). |
-| `SessionStart` | Registers/touches a session and may return additional context (critical rules and a short project orientation). |
-| `UserPromptSubmit` | Records the prompt event and injects relevant context if configured. |
-| `PostToolUse` / `PostToolUseFailure` | Records observable outcomes (and repeated failures) without claiming to block the already-executed tool. Returns feedback/context via `systemMessage`. |
-| `SessionEnd` | Ends the KERNEL session and updates audit/last-seen state. |
+| `SessionStart` | Registers/touches a session and returns a budgeted context pack (critical rules + relevant knowledge) as `additionalContext`. |
+| `UserPromptSubmit` | Builds a task-relevant context pack for the prompt and returns it as `additionalContext`. |
+| `PostToolUse` | Accepted for observability but does not store successful tool calls or claim to block/undo the tool. |
+| `PostToolUseFailure` | Redacts the command/output, records a normalized failure signature and returns `systemMessage` feedback when the same failure has occurred before. |
+| `PreCompact` / `Stop` | Audit-only; no stdout response. |
+| `SessionEnd` | Ends the Kern session and updates audit/last-seen state. |
 
-KERNEL never claims `PostToolUse` can undo a tool call.
+Kern never claims `PostToolUse` can undo a tool call.
 
 ## Manual setup
 
-1. Initialize the project and build/install `kernel` on your `PATH`:
+1. Initialize the project and build/install `kern` on your `PATH`:
 
    ```bash
-   kernel init
-   kernel doctor
+   kern init
+   kern doctor
    ```
 
 2. Print the snippets:
 
    ```bash
-   kernel integrate claude-code --print
+   kern integrate claude-code --print
    ```
 
 3. Merge the `hooks` fragment into `.claude/settings.json` (project, shared)
@@ -48,34 +55,37 @@ KERNEL never claims `PostToolUse` can undo a tool call.
          {
            "matcher": "*",
            "hooks": [
-             { "type": "command", "command": "kernel hook claude-code", "timeout": 10 }
+             { "type": "command", "command": "kern hook claude-code", "timeout": 10 }
            ]
          }
        ],
        "SessionStart": [
-         { "hooks": [{ "type": "command", "command": "kernel hook claude-code", "timeout": 10 }] }
+         { "hooks": [{ "type": "command", "command": "kern hook claude-code", "timeout": 10 }] }
        ],
        "UserPromptSubmit": [
-         { "hooks": [{ "type": "command", "command": "kernel hook claude-code", "timeout": 10 }] }
+         { "hooks": [{ "type": "command", "command": "kern hook claude-code", "timeout": 10 }] }
        ],
        "PostToolUse": [
-         { "hooks": [{ "type": "command", "command": "kernel hook claude-code", "timeout": 10 }] }
+         { "hooks": [{ "type": "command", "command": "kern hook claude-code", "timeout": 10 }] }
+       ],
+       "PostToolUseFailure": [
+         { "hooks": [{ "type": "command", "command": "kern hook claude-code", "timeout": 10 }] }
        ],
        "SessionEnd": [
-         { "hooks": [{ "type": "command", "command": "kernel hook claude-code", "timeout": 10 }] }
+         { "hooks": [{ "type": "command", "command": "kern hook claude-code", "timeout": 10 }] }
        ]
      }
    }
    ```
 
-4. Add KERNEL as an MCP server in `.mcp.json`:
+4. Add Kern as an MCP server in `.mcp.json`:
 
    ```json
    {
      "mcpServers": {
-       "kernel": {
+       "kern": {
          "type": "stdio",
-         "command": "kernel",
+         "command": "kern",
          "args": ["mcp"]
        }
      }
@@ -85,15 +95,15 @@ KERNEL never claims `PostToolUse` can undo a tool call.
    Project `.mcp.json` servers require approval in Claude Code.
 
 5. Restart Claude Code (or open `/hooks` / `/mcp` to review). Run
-   `kernel doctor` afterwards: it checks hook config parse health and warns if
-   policy rules exist without any detected KERNEL hook configuration.
+   `kern doctor` afterwards: it checks hook config parse health and warns if
+   policy rules exist without any detected Kern hook configuration.
 
 ## Testing the hook command manually
 
 Feed a documented payload shape to the hook binary:
 
 ```bash
-echo '{"hook_event_name":"PreToolUse","session_id":"demo","cwd":".","tool_name":"Bash","tool_input":{"command":"git push origin main"}}' | kernel hook claude-code
+echo '{"hook_event_name":"PreToolUse","session_id":"demo","cwd":".","tool_name":"Bash","tool_input":{"command":"git push origin main"}}' | kern hook claude-code
 ```
 
 With default policies this returns `permissionDecision: "ask"` for `git push`.
@@ -103,8 +113,8 @@ Writing to `.env` returns `permissionDecision: "deny"`. Safe commands such as
 ## Windows notes
 
 Per Claude Code documentation, hooks without an explicit shell can run under
-PowerShell on Windows when Git for Windows is absent. If `kernel` is installed
-as `kernel.exe` on `PATH`, `kernel hook claude-code` works there too. For
+PowerShell on Windows when Git for Windows is absent. If `kern` is installed
+as `kern.exe` on `PATH`, `kern hook claude-code` works there too. For
 reproducible behaviour prefer an explicit executable path in the command if
 your environment requires it.
 
@@ -115,7 +125,7 @@ your environment requires it.
   shell parser.
 - Only explicitly configured Claude Code hooks enforce policy. The MCP server
   alone cannot block tool calls.
-- Hook payloads are treated as event data. KERNEL does not read Claude Code
+- Hook payloads are treated as event data. Kern does not read Claude Code
   transcripts in Phase 1 (`~/.claude/projects/...jsonl` format is documented as
   internal and unstable).
 - Project `.claude/settings.json` hooks may require review/trust depending on

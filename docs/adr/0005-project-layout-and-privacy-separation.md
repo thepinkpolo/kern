@@ -1,4 +1,4 @@
-# ADR-0005: `.kernel/` layout and portable/private data separation
+# ADR-0005: `.kern/` layout and portable/private data separation
 
 - Status: Accepted
 - Date: 2026-12-18
@@ -14,24 +14,24 @@ overwrite existing agent configurations. Installation must be reversible.
 ## Decision
 
 ```
-<project>/.kernel/
+<project>/.kern/
 ├── config.toml       # portable, developer-owned settings and policies
 ├── .gitignore        # generated; ignores state/, checkpoints/, db/log/tmp
-├── state/kernel.db   # private authoritative SQLite database
+├── state/kern.db   # private authoritative SQLite database
 ├── exports/          # generated Markdown + knowledge.json (opt-in to commit)
 ├── checkpoints/      # optional snapshots with manifests + blobs
 └── plugins/          # declarative plugin manifests
 ```
 
-- `kernel init` creates only files under `.kernel/` plus an entry in
-  `~/.kernel/registry.json`; it never edits project root files, source code or
+- `kern init` creates only files under `.kern/` plus an entry in
+  `~/.kern/registry.json`; it never edits project root files, source code or
   harness configs.
-- The generated `.kernel/.gitignore` excludes operational data. Exports are
-  generated but not ignored by `.kernel/.gitignore`.
-- `KERNEL_HOME` overrides `~/.kernel` for tests and power users.
-- `kernel uninstall` previews and, with `--yes`, removes `.kernel/` and the
+- The generated `.kern/.gitignore` excludes operational data. Exports are
+  generated but not ignored by `.kern/.gitignore`.
+- `KERN_HOME` overrides `~/.kern` for tests and power users.
+- `kern uninstall` previews and, with `--yes`, removes `.kern/` and the
   registry entry; `--purge-home` separately removes machine-level files.
-- Init refuses to run when `.kernel/` already exists.
+- Init refuses to run when `.kern/` already exists.
 
 ## Consequences
 

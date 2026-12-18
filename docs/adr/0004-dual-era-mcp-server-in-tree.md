@@ -17,12 +17,12 @@ on 2026-12-18, the protocol is mid-transition:
 
 Most installed clients still speak the handshake era, while newer clients use
 stateless discovery. The Rust SDK `rmcp` 3.16 supports both but brings async
-`tokio`, a large feature/footprint and a fast-moving 3.x cadence. KERNEL's
+`tokio`, a large feature/footprint and a fast-moving 3.x cadence. Kern's
 Phase 1 MCP server is a small synchronous stdio tool/resource server.
 
 ## Decision
 
-Implement the MCP stdio server in `kernel-mcp` directly against the official
+Implement the MCP stdio server in `kern-mcp` directly against the official
 specification, supporting both eras and newline-delimited JSON-RPC 2.0:
 
 - `server/discover` plus per-request `_meta` handling for `2026-07-28`.

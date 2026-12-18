@@ -16,11 +16,11 @@ capability would be false.
 
 ## Decision
 
-1. Define a versioned (`1.0`) normalized event envelope in `kernel-protocol`
+1. Define a versioned (`1.0`) normalized event envelope in `kern-protocol`
    covering session, prompt, tool, compaction, stop, notification, error, task
    and file events. Harness adapters translate to/from this envelope.
-2. Keep the protocol core-only: adapters depend on `kernel-core` and
-   `kernel-protocol`, not on storage or policy. `tool_action(tool, input)` maps
+2. Keep the protocol core-only: adapters depend on `kern-core` and
+   `kern-protocol`, not on storage or policy. `tool_action(tool, input)` maps
    known tool names to policy action kinds; unknown tools are not guessed.
 3. Ship a machine-readable adapter registry with per-harness `Verification`
    (`documentation_verified`, `preview`, `not_verified`), `runtime_tested`,
@@ -41,5 +41,5 @@ capability would be false.
   actually available; adding adapters is isolated to one crate each.
 - Negative: capability matrix needs re-verification as harness docs change
   (`checked_on` field makes staleness visible).
-- Neutral: KERNEL never edits harness configs during `init`; explicit
+- Neutral: Kern never edits harness configs during `init`; explicit
   `integrate` commands or documented snippets are used.

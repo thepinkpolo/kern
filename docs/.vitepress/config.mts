@@ -1,7 +1,7 @@
 import { defineConfig } from 'vitepress'
 
 export default defineConfig({
-  title: 'KERNEL',
+  title: 'Kern',
   description:
     'Free, open-source, local-first universal runtime for AI coding agents: persistent project intelligence, policies, coordination and continuity across any harness.',
   base: '/kern/',
@@ -20,6 +20,7 @@ export default defineConfig({
         text: 'Guide',
         items: [
           { text: 'Getting Started', link: '/guide/getting-started' },
+          { text: 'Installation', link: '/guide/installation' },
           { text: 'CLI Reference', link: '/guide/cli' },
           { text: 'MCP Server', link: '/guide/mcp' },
           { text: 'Claude Code Integration', link: '/guide/claude-code' }
@@ -32,9 +33,11 @@ export default defineConfig({
           { text: 'Harness Compatibility', link: '/compatibility' },
           { text: 'Security & Privacy', link: '/security-model' },
           { text: 'Dependency Evaluation', link: '/dependency-evaluation' },
+          { text: 'Benchmarks & Token Accounting', link: '/benchmarks' },
           { text: 'Acceptance Criteria', link: '/acceptance' },
           { text: 'Backlog', link: '/backlog' },
-          { text: 'Roadmap', link: '/roadmap' }
+          { text: 'Roadmap', link: '/roadmap' },
+          { text: 'Repository Plan', link: '/repository-plan' }
         ]
       },
       {
@@ -46,7 +49,8 @@ export default defineConfig({
           { text: '0003 Dependencies & Git', link: '/adr/0003-phase1-dependency-and-git-strategy' },
           { text: '0004 Dual-era MCP', link: '/adr/0004-dual-era-mcp-server-in-tree' },
           { text: '0005 Layout & Privacy', link: '/adr/0005-project-layout-and-privacy-separation' },
-          { text: '0006 Policy Engine', link: '/adr/0006-deterministic-policy-engine' }
+          { text: '0006 Policy Engine', link: '/adr/0006-deterministic-policy-engine' },
+          { text: '0007 Naming & Distribution', link: '/adr/0007-naming-and-binary-distribution' }
         ]
       }
     ],
@@ -55,7 +59,7 @@ export default defineConfig({
     ],
     footer: {
       message: 'Released under the MIT License. Local-first, no telemetry.',
-      copyright: 'KERNEL contributors'
+      copyright: 'Kern contributors'
     },
     outline: { level: [2, 3] }
   }

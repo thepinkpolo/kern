@@ -3,7 +3,7 @@
 Global options:
 
 ```
-kernel [--json] [--dir <DIR>] <command> [options]
+kern [--json] [--dir <DIR>] <command> [options]
 ```
 
 - `--json` — machine-readable output (objects or arrays; errors are emitted as
@@ -23,67 +23,72 @@ Exit codes:
 
 ## Project lifecycle
 
-### `kernel init [PATH] [--name NAME] [--description TEXT] [--no-index]`
+### `kern init [PATH] [--name NAME] [--description TEXT] [--no-index]`
 
-Creates `.kernel/` (config, `.gitignore`, state DB, exports, checkpoints,
-plugins dirs), reconstructs a verified baseline, writes exports and registers
-the project. Never modifies existing source or harness config. Refuses to run
-if `.kernel/` already exists. `--no-index` skips scanning/knowledge creation.
+Creates `.kern/` (config, `.gitignore`, state DB, exports, checkpoints,
+plugins dirs), reconstructs a verified baseline, writes exports and updates the
+machine registry entry. It does not create machine-level `config.toml` and
+never modifies existing source or harness config. Refuses to run if `.kern/`
+already exists. `--no-index` skips scanning/knowledge creation.
 
-### `kernel doctor`
+### `kern doctor`
 
 Read-only diagnostics. Opens the database with SQLite read-only flags and never
 writes. Reports environment, project config, DB schema/integrity/FTS5,
 knowledge staleness/age, index status, exports, sessions/locks/tasks conflicts,
 retention drift, plugin manifests, checkpoint manifests, broken hook/config
-JSON/TOML, installed harness CLIs, and whether policy rules have a detected
-KERNEL hook configuration. Exits 1 if any diagnostic has severity `error`.
+JSON/TOML, installed harness CLIs, and whether policy rules are backed by a
+structured Claude Code `PreToolUse` command hook invoking `kern hook
+claude-code` (substrings in unrelated config files are not counted). Exits 1
+if any diagnostic has severity `error`.
 
-### `kernel status`
+### `kern status`
 
 Overview: project id/name, DB path/size, knowledge counts by kind, indexed
 files, active/stale sessions, open tasks, active locks, unresolved failures and
 usage summary.
 
-### `kernel index [--rebuild]`
+### `kern index [--rebuild]`
 
 Incremental refresh of the file index and derived knowledge; updates exports.
 `--rebuild` re-derives all derived knowledge (user-confirmed knowledge is
 preserved).
 
-### `kernel export`
+### `kern export`
 
 Writes `ARCHITECTURE.md`, `DECISIONS.md`, `KNOWLEDGE.md`, `OVERVIEW.md`,
-`POLICIES.md`, `STATUS.md` and `knowledge.json` into `.kernel/exports/`.
+`POLICIES.md`, `STATUS.md` and `knowledge.json` into `.kern/exports/`.
 
-### `kernel uninstall [--yes] [--purge-home]`
+### `kern uninstall [--yes] [--purge-home]`
 
 Without `--yes`: prints what would be removed and exits 0 without changes. With
-`--yes`: removes `.kernel/` for this project and its machine registry entry.
-`--purge-home` additionally removes `~/.kernel/` (global config and registry
-for all projects; other projects' own `.kernel/` directories are untouched).
+`--yes`: removes `.kern/` for this project and its machine registry entry.
+`--purge-home` additionally removes only recognized Kern files from `KERN_HOME`
+(`config.toml`, `registry.json`, registry temp/lock entries), lists and
+preserves any unrelated files, and removes the directory only when empty.
+Other projects' own `.kern/` directories are untouched.
 
 ## Context and knowledge
 
-### `kernel context [--query TEXT] [--max-tokens N] [--session ID] [--show-meta]`
+### `kern context [--query TEXT] [--max-tokens N] [--session ID] [--show-meta]`
 
 Prints a context pack: critical rules section (never omitted) followed by
 ranked, budgeted project knowledge. Human mode prints only the pack text;
 `--json` / `--show-meta` prints the complete `ContextPack` object (included and
 omitted items, overhead bytes, baseline tokens, estimated savings, usage
 recorded flag). Records a `context.pack` usage event with an explicit
-**estimate** of savings and KERNEL overhead bytes. `--max-tokens` minimum is 64.
+**estimate** of savings and Kern overhead bytes. `--max-tokens` minimum is 64.
 
-### `kernel knowledge list [--kind KIND] [--provenance PROV] [--critical] [--tag TAG] [--fresh] [--limit N]`
+### `kern knowledge list [--kind KIND] [--provenance PROV] [--critical] [--tag TAG] [--fresh] [--limit N]`
 
 Lists knowledge entries. `--fresh` excludes stale entries. Output includes
 provenance, critical flag and stale state.
 
-### `kernel knowledge search QUERY [--limit N] [--include-stale]`
+### `kern knowledge search QUERY [--limit N] [--include-stale]`
 
 FTS5 prefix search over fresh knowledge (or all with `--include-stale`).
 
-### `kernel knowledge add --kind KIND --title TITLE --content TEXT [--source SRC] [--tag TAG]... [--critical] [--provenance PROV] [--confidence F]`
+### `kern knowledge add --kind KIND --title TITLE --content TEXT [--source SRC] [--tag TAG]... [--critical] [--provenance PROV] [--confidence F]`
 
 Adds knowledge. Human-created entries default to `user_confirmed` with source
 `user`. Text passes through the configured redactor before storage. `--critical`
@@ -96,60 +101,65 @@ Kinds: `identity`, `architecture`, `feature`, `component`, `decision`,
 `unknown`. Provenances: `verified_fact`, `inferred`, `user_confirmed`,
 `unknown`, `imported_untrusted`.
 
-### `kernel knowledge show ID` / `knowledge remove ID`
+### `kern knowledge show ID` / `knowledge remove ID`
 
 Show details or delete an entry.
 
-### `kernel knowledge confirm ID`
+### `kern knowledge confirm ID`
 
 Promotes an entry to `user_confirmed`, confidence 1.0, clears stale state,
 refreshes `observed_at`, and records an audit entry. Use this to promote
 agent-submitted (untrusted) notes.
 
-### `kernel knowledge rebuild-index`
+### `kern knowledge rebuild-index`
 
 Rebuilds the FTS5 table from the authoritative `knowledge` table.
 
 ## Policies
 
-### `kernel policies list`
+### `kern policies list`
 
 Shows compiled rules (built-in lists plus explicit rules) and compiled count.
 
-### `kernel policies check ACTION TARGET [--session ID]`
+### `kern policies check ACTION TARGET [--session ID]`
 
-Evaluates a deterministic policy decision and records an audit entry. Actions:
-`file_write`, `file_delete`, `command`, `dependency_add`, `deploy`, `network`.
-Exit code 0 (allow), 10 (require approval), 20 (deny). Policies are advisory
-unless a blocking harness hook enforces them; `doctor` reports the difference.
+Evaluates a deterministic policy decision and records an audit entry (with
+redacted target/details). File targets are relativized against the project
+root so absolute paths match protected-path rules; commands are normalized
+across quotes, substitutions, common wrappers, executable basenames, `git`
+global options and destructive `rm` variants. Actions: `file_write`,
+`file_delete`, `command`, `dependency_add`, `deploy`, `network`. Exit code 0
+(allow), 10 (require approval), 20 (deny). Policies are advisory unless a
+blocking harness hook enforces them; `doctor` reports the difference. Matching
+is a hardened heuristic, not a full shell sandbox.
 
 ## Sessions
 
-- `kernel sessions list [--all] [--limit N]` — active sessions by default.
-- `kernel sessions register --harness NAME [--external-id ID] [--name NAME] [--worktree PATH] [--metadata JSON_OBJECT]`
-- `kernel sessions heartbeat SESSION`
-- `kernel sessions end SESSION`
+- `kern sessions list [--all] [--limit N]` — active sessions by default.
+- `kern sessions register --harness NAME [--external-id ID] [--name NAME] [--worktree PATH] [--metadata JSON_OBJECT]`
+- `kern sessions heartbeat SESSION`
+- `kern sessions end SESSION`
 
 Registering again with the same `harness` + `external_id` resumes the session.
 
 ## Tasks
 
-- `kernel tasks list [--status STATUS] [--owner SESSION] [--all] [--limit N]`
+- `kern tasks list [--status STATUS] [--owner SESSION] [--all] [--limit N]`
   — non-terminal tasks by default; `--status` implies including that status.
-- `kernel tasks add TITLE [--description TEXT] [--priority low|normal|high|urgent] [--file PATH]... [--depends-on TASK]... [--session SESSION] [--allow-duplicate]`
+- `kern tasks add TITLE [--description TEXT] [--priority low|normal|high|urgent] [--file PATH]... [--depends-on TASK]... [--session SESSION] [--allow-duplicate]`
   — refuses duplicate active titles unless `--allow-duplicate`; reports
   overlapping declared files; records actor as creator.
-- `kernel tasks show TASK_ID`
-- `kernel tasks claim TASK_ID --session SESSION`
-- `kernel tasks release TASK_ID --session SESSION`
-- `kernel tasks complete TASK_ID --evidence TEXT [--session SESSION]`
+- `kern tasks show TASK_ID`
+- `kern tasks claim TASK_ID --session SESSION`
+- `kern tasks release TASK_ID --session SESSION`
+- `kern tasks complete TASK_ID --evidence TEXT [--session SESSION]`
   — evidence is mandatory; unfinished dependencies block completion.
-- `kernel tasks status TASK_ID STATUS [--session SESSION] [--note TEXT]`
+- `kern tasks status TASK_ID STATUS [--session SESSION] [--note TEXT]`
   — `open`, `in_progress`, `blocked`, `abandoned` (`done` requires `complete`).
-- `kernel tasks update TASK_ID [--description TEXT] [--priority P] [--file PATH]... [--session SESSION]`
-- `kernel tasks dep-add TASK_ID DEPENDS_ON` / `tasks dep-remove TASK_ID DEPENDS_ON`
+- `kern tasks update TASK_ID [--description TEXT] [--priority P] [--file PATH]... [--session SESSION]`
+- `kern tasks dep-add TASK_ID DEPENDS_ON` / `tasks dep-remove TASK_ID DEPENDS_ON`
   — cycles are rejected.
-- `kernel tasks handoff TASK_ID --from SESSION --to SESSION [--note TEXT]`
+- `kern tasks handoff TASK_ID --from SESSION --to SESSION [--note TEXT]`
   — transfers ownership to an active target session and sends a `handoff`
   message.
 
@@ -160,70 +170,76 @@ Resource names without a `:` prefix are treated as project files
 kept as-is. Locks are cooperative and expire by TTL (default
 `coordination.lock_ttl_seconds`).
 
-- `kernel locks list [--all]` — active locks (or include expired with `--all`).
-- `kernel locks acquire RESOURCE --session SESSION [--mode shared|exclusive] [--reason TEXT] [--ttl SECONDS]`
-- `kernel locks release RESOURCE (--session SESSION | --force)`
-- `kernel locks renew RESOURCE --session SESSION [--ttl SECONDS]`
-- `kernel locks expire` — removes expired locks.
+- `kern locks list [--all]` — active locks (or include expired with `--all`).
+- `kern locks acquire RESOURCE --session SESSION [--mode shared|exclusive] [--reason TEXT] [--ttl SECONDS]`
+- `kern locks release RESOURCE (--session SESSION | --force)`
+- `kern locks renew RESOURCE --session SESSION [--ttl SECONDS]`
+- `kern locks expire` — removes expired locks.
 
 ## Messages
 
-- `kernel messages send --from SESSION [--to SESSION] [--task TASK] [--kind finding|update|handoff|status|question] BODY`
+- `kern messages send --from SESSION [--to SESSION] [--task TASK] [--kind finding|update|handoff|status|question] BODY`
   — omit `--to` to broadcast to all other sessions.
-- `kernel messages inbox --session SESSION [--all] [--limit N]` — unread by default.
-- `kernel messages read --session SESSION MESSAGE_ID` — only the recipient can
+- `kern messages inbox --session SESSION [--all] [--limit N]` — unread by default.
+- `kern messages read --session SESSION MESSAGE_ID` — only the recipient can
   mark a direct message read.
 
 ## Audit, usage and failures
 
-- `kernel audit list [--limit N] [--outcome allow|deny|require_approval|info|error] [--action NAME] [--subject S] [--since TS]`
-- `kernel audit prune` — applies configured retention to audit records, usage
+- `kern audit list [--limit N] [--outcome allow|deny|require_approval|info|error] [--action NAME] [--subject S] [--since TS]`
+- `kern audit prune` — applies configured retention to audit records, usage
   events and ended sessions.
-- `kernel audit export [--limit N] [--outcome ...] [--action ...] [--since TS] [--output FILE] [--force]`
+- `kern audit export [--limit N] [--outcome ...] [--action ...] [--since TS] [--output FILE] [--force]`
   — JSON Lines to stdout or a file (refuses existing files without `--force`).
-- `kernel usage summary [--since TS]` — separates measured tokens, estimated
-  tokens saved, bytes returned, KERNEL overhead bytes and net estimated tokens
-  saved (estimated savings minus overhead).
-- `kernel usage list [--limit N] [--since TS]`
-- `kernel failures list [--all] [--limit N]` — failure signatures ordered by
+- `kern usage summary [--since TS]` - separates measured tokens (only when a
+  harness integration records them; not automatic yet), signed estimated
+  tokens saved (each context estimate is already net of framing overhead),
+  bytes returned, Kern overhead bytes, and the sum of signed net estimates.
+  Negative estimates are reported when a generous budget includes more metadata
+  than the compact baseline dump.
+- `kern usage list [--limit N] [--since TS]`
+- `kern failures list [--all] [--limit N]` — failure signatures ordered by
   repeat count with sample output.
-- `kernel failures resolve SIGNATURE`
+- `kern failures resolve SIGNATURE`
 
 ## Checkpoints and restore
 
-- `kernel checkpoint create [--label TEXT]` — snapshots all indexed files that
-  exist on disk into `.kernel/checkpoints/<id>/` with a SHA-256 manifest.
-- `kernel checkpoint list`
-- `kernel checkpoint show ID`
-- `kernel restore ID [--yes]` — without `--yes` prints a preview
+- `kern checkpoint create [--label TEXT]` — snapshots all indexed files that
+  exist on disk into `.kern/checkpoints/<id>/` with a SHA-256 manifest.
+- `kern checkpoint list`
+- `kern checkpoint show ID`
+- `kern restore ID [--yes]` - without `--yes` prints a preview
   (`create`/`overwrite`/`unchanged`, plus missing snapshot blobs) and writes
-  nothing. With `--yes` applies after path-safety checks and SHA-256
-  verification. Files created after the snapshot are never deleted.
+  nothing. With `--yes` refuses missing snapshot blobs or stale previews,
+  validates relative paths and symlink/reparse escape attempts, verifies
+  SHA-256 blobs and current file state, writes each file atomically and rolls
+  back already-written files on failure. Files created after the snapshot are
+  never deleted.
 
 ## Plugins
 
-- `kernel plugins list` — discovers `.kernel/plugins/<name>/kernel-plugin.toml`,
+- `kern plugins list` — discovers `.kern/plugins/<name>/kern-plugin.toml`,
   validates and shows trust state (`disabled`, `untrusted`, `loadable`).
-- `kernel plugins validate` — exits 1 if any manifest is invalid.
+- `kern plugins validate` — exits 1 if any manifest is invalid.
 
 Phase 1 validates declarative manifests only; no plugin code is executed.
 Plugins are disabled by default and require explicit `plugins.trusted` entries.
 
 ## Integrations and protocols
 
-### `kernel integrate claude-code [--print | --yes]`
+### `kern integrate claude-code [--print | --yes]`
 
 Prints `.claude/settings.json` hook and `.mcp.json` snippets, or with `--yes`
 merges them into existing JSON files without dropping unrelated keys, backing
-up modified existing files under `.kernel/backups/integrate-<timestamp>/`.
+up modified existing files under `.kern/backups/integrate-<timestamp>/`.
 Re-running is idempotent. Invalid existing JSON aborts without modifying files.
 
-### `kernel mcp [--session SESSION]`
+### `kern mcp [--session SESSION]`
 
 Runs the dual-era MCP stdio server (see [MCP Server](/guide/mcp)). Requires an
 initialized project; stdout is reserved for protocol messages.
 
-### `kernel hook claude-code`
+### `kern hook claude-code`
 
 Hook entry point: reads a Claude Code hook JSON payload from stdin and writes
 the harness response (if any) to stdout. Runtime problems are reported on

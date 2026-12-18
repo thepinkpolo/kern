@@ -1,310 +1,202 @@
-# KERNEL
+# Kern
 
-**Universal, local-first runtime for AI coding agents.**
+**Local-first project memory, policies and coordination for AI coding agents.**
+
+Kern is a single native binary that gives AI coding agents persistent, verified
+knowledge of your project — plus deterministic policies, tasks, locks, messaging,
+checkpoints and relevant context. No cloud service, account, API key or vendor
+lock-in.
+
+It works with any MCP client, ships a native hook adapter for Claude Code, and
+works standalone as a CLI.
 
 [![CI](https://github.com/thepinkpolo/kern/actions/workflows/ci.yml/badge.svg)](https://github.com/thepinkpolo/kern/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Rust](https://img.shields.io/badge/rust-1.89%2B-orange.svg)
-![Status](https://img.shields.io/badge/status-v0.1.0%20Phase%201-2ea44f.svg)
 
-KERNEL is the infrastructure layer between AI coding agents and a software
-project. Models, harnesses, providers and interfaces change; a project's
-verified knowledge, development rules, operational history and working
-continuity should remain portable and persistent.
+## Install (no Rust required)
 
-> **Any project. Any agent. Any harness. Any development stage.**
-> **Remember. Protect. Coordinate. Optimize.**
-
-KERNEL is not another AI coding assistant. It is a free, open-source,
-local-first dependency that works beneath Claude Code, Codex, Gemini CLI,
-OpenCode, Cursor, Windsurf, GitHub Copilot, Cline, Roo Code, Kilo Code,
-Antigravity, T3 Code, Aider and future environments.
-
-- **Free and open-source** (MIT).
-- **Local-first:** no mandatory cloud, accounts, paid APIs, telemetry, Git or
-  GitHub repository.
-- **Single native binary** written in Rust, with SQLite + FTS5 bundled.
-- **Cross-platform:** Windows, macOS, Linux.
-- **Honest by design:** every integration declares what it can actually
-  observe, block, modify or inject. Never fabricated history, metrics or token
-  savings.
-
----
-
-## What it does
-
-| Pillar | Capabilities in v0.1.0 |
-| --- | --- |
-| **Remember — Project Intelligence** | Initializes existing projects with or without Git; reconstructs a verified baseline from source, manifests, tests, docs and configs; separates `verified_fact`, `inferred`, `user_confirmed`, `unknown` and `imported_untrusted`; records explicit gaps; SQLite + FTS5 authoritative store; incremental SHA-256 file index; staleness tracking; Markdown + JSON exports. |
-| **Deliver — Context Intelligence** | Task-relevant, budgeted context packs; FTS5 relevance + kind/provenance/freshness ranking; **critical rules are never omitted**; imported content wrapped in `<untrusted>` framing; omitted-item reasons; deterministic output. |
-| **Optimize — Token Intelligence** | Separates measured tokens from estimated savings; counts KERNEL's own overhead in efficiency calculations; repeated-failure signatures and feedback; incremental analysis; optional usage reports. No unsupported quota claims. |
-| **Protect — Policy & Security** | Deterministic TOML policies for protected paths, restricted/approval commands (segment-aware), restricted dependencies and explicit rules; deny > require_approval > allow; secret redaction; sensitive paths never indexed; untrusted content cannot alter policy or become critical; enforcement only claimed where a harness supports blocking. |
-| **Coordinate — Multi-Agent** | Session registration/resume/heartbeat; tasks with ownership, dependencies, cycle rejection and mandatory completion evidence; handoffs; project-scoped direct/broadcast messages; shared/exclusive expiring cooperative locks; duplicate-title and overlapping-file conflict detection. |
-| **Continue — Continuity** | Checkpoints of indexed files with SHA-256 manifests; preview-first restore with path-traversal protection; audit trail (retention + JSONL export); sessions/tasks/messages/failures preserved across processes. |
-| **Diagnose — Agent Doctor** | Read-only diagnostics: installed harnesses, config syntax, broken hooks, missing MCP configuration, advisory-only policy warnings, stale knowledge/sessions/locks/tasks, plugin/checkpoint validity. Never modifies your project. |
-| **Integrate — Protocol & Plugins** | Universal Hook Protocol v1; adapter capability registry for 14 targets; Claude Code hook adapter + config merge; dual-era MCP stdio server (`2026-07-28` stateless + `2025-11-25` handshake); declarative plugin manifests with explicit permissions/trust (no code executed in Phase 1). |
-
----
-
-## Quick start
-
-Requirements: Rust 1.89+ (tested on stable 1.100), C compiler for bundled
-SQLite (MSVC Build Tools on Windows, `cc` on Unix).
+macOS / Linux:
 
 ```bash
-cargo build --release -p kernel-cli
-# output: target/release/kernel  (Windows: target\release\kernel.exe)
+curl -fsSL https://raw.githubusercontent.com/thepinkpolo/kern/main/scripts/install.sh | sh
 ```
 
-Install the executable (optional):
+Windows PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/thepinkpolo/kern/main/scripts/install.ps1 | iex
+```
+
+The installers download the checksum-verified prebuilt binary from
+[GitHub Releases](https://github.com/thepinkpolo/kern/releases), copy `kern`
+into `~/.local/bin` (Windows: `%USERPROFILE%\.local\bin`), and nothing else.
+No Rust toolchain is needed. To build from a checkout instead:
 
 ```bash
-./scripts/install.sh          # POSIX -> ~/.local/bin/kernel
-./scripts/install.ps1         # Windows -> %USERPROFILE%\.local\bin\kernel.exe
+git clone https://github.com/thepinkpolo/kern && cd kern
+./scripts/install.sh --from-source
 ```
 
-Initialize an existing project — without modifying any application source:
+More options (version pinning, custom prefix, uninstall): [Installation guide](docs/guide/installation.md).
+
+## Try it in 30 seconds
 
 ```bash
-cd /path/to/existing/project
-kernel init
-kernel doctor
-kernel status
-kernel context --query "how is the project structured?"
+cd /path/to/your/project
+kern init                                  # scans the project; never edits source
+kern doctor                                # read-only health & integration check
+kern context --query "how is storage structured?"
+kern integrate claude-code --print         # Claude Code hook + MCP snippets
+kern mcp                                   # MCP stdio server for any MCP client
 ```
 
-`kernel init` creates only `.kernel/` inside your project plus an entry in
-`~/.kernel/registry.json` (override with `KERNEL_HOME`). It never edits source
-code, your root `.gitignore`, or existing agent configurations.
+`kern init` creates only `.kern/` inside your project (and updates the machine
+registry in `~/.kern`). It never modifies application source, your root
+`.gitignore` or existing harness configs.
 
 ```text
-.kernel/
+.kern/
 ├── config.toml        # developer-owned settings & deterministic policies (safe to commit)
-├── .gitignore         # generated: excludes state/, checkpoints/, *.db, logs, tmp
-├── state/kernel.db    # authoritative SQLite + FTS5 database (private operational data)
-├── exports/           # generated Markdown + knowledge.json (portable, opt-in to commit)
+├── .gitignore         # excludes state/, checkpoints/, databases, logs by default
+├── state/kern.db      # authoritative SQLite + FTS5 database (private)
+├── exports/           # generated Markdown + knowledge.json (portable, opt-in)
 ├── checkpoints/       # optional recovery snapshots
-└── plugins/<name>/    # declarative plugin manifests (not executed)
+└── plugins/           # declarative plugin manifests (never executed)
 ```
 
-### Try the workflow
+## What Kern does
 
-```bash
-# Refresh incrementally after changes
-kernel index
+| Pillar | What you get today (v0.1.0) |
+| --- | --- |
+| **Remember** | Initializes existing projects with or without Git; reconstructs a verified baseline from manifests, files, tests, docs and configs; labels `verified_fact`, `inferred`, `user_confirmed`, `unknown` and `imported_untrusted`; records explicit gaps; SQLite + FTS5 storage; incremental SHA-256 index; Markdown + `knowledge.json` exports. |
+| **Deliver** | Task-relevant, budgeted context packs; FTS5 relevance + kind/provenance/freshness ranking; **critical rules are never omitted**; untrusted content is framed as data; omitted-item reasons. |
+| **Optimize** | Measured tokens and estimated savings are separate; estimates are signed, net of Kern's own framing overhead (which is reported separately); incremental analysis; repeated-failure signatures with feedback. |
+| **Protect** | Deterministic TOML policies for protected paths, restricted/approval commands, restricted dependencies and explicit rules; path/wrapper-aware command matching; secret redaction; sensitive files are never indexed; imported content cannot alter policy or become critical. |
+| **Coordinate** | Session registration and heartbeats; tasks with ownership, dependencies and mandatory completion evidence; handoffs; project-scoped messages; shared/exclusive expiring cooperative locks; duplicate-title and overlapping-file detection. |
+| **Continue** | Atomic checkpoints of indexed files; preview-first, rollback-safe restore with path and SHA-256 checks; audit trail with retention pruning and JSONL export; repeated failure tracking. |
+| **Diagnose** | Read-only `kern doctor`: harness CLIs, config syntax, structured Claude Code hook detection, missing MCP setup, stale knowledge/sessions/locks/tasks, plugin/checkpoint validity. |
+| **Extend** | Universal Hook Protocol v1; capability registry for 14 harness ids (15 documented surfaces); native Claude Code hook adapter + safe config merge; dual-era MCP stdio server; declarative plugin manifest validation/trust. |
 
-# Add a human-confirmed critical rule (always included in context packs)
-kernel knowledge add --kind constraint --title "Never edit generated files" \
-  --content "Files under generated/ are produced by the build." --critical
+## Integrations — what is actually shipped
 
-# Deterministic policy checks: exit 0 allow / 10 approval / 20 deny
-kernel policies check file_write ".env"
-kernel policies check command "git push origin main"
-kernel policies check command "cargo test"
+Kern separates **harness capability** from **integration shipped by Kern**:
 
-# Sessions, tasks, locks, messages
-kernel sessions register --harness claude-code --external-id my-session
-kernel tasks add "Implement parser" --file src/parser.rs --priority high
-kernel locks acquire src/parser.rs --session ses_...
-kernel messages send --from ses_a --to ses_b --kind finding "Parser ready"
+| Harness | Integration shipped in v0.1.0 | Verification status |
+| --- | --- | --- |
+| **Claude Code** | Native hook adapter (`kern hook claude-code`), config merge (`kern integrate claude-code --yes`), MCP config | MCP server live-connected via `claude mcp list` (Claude Code 2.1.352, 2026-12-18); hook payload/CLI runner covered by tests; **live hook execution inside an agent session not yet recorded** |
+| **Codex CLI / Desktop** | MCP server (configured manually or in `~/.codex/config.toml`) | Config parsing verified with Codex 0.179.0 (`codex mcp list`); no MCP health-check command exists; no native hook adapter shipped |
+| **OpenCode** | MCP server (manual config, `mcp.servers`) | Config discovery verified with OpenCode 2.6.3; no native hook adapter shipped |
+| **Claude Desktop, Gemini CLI, Cursor, Windsurf, Copilot, Cline, Roo Code, Kilo Code, Antigravity** | MCP server can be configured per client docs | Harness mechanisms documented in the [compatibility matrix](docs/compatibility.md); **no Kern-native adapter or live connection verified yet** |
+| **T3 Code** | MCP host can inject the Kern MCP server into provider sessions | Host-level MCP configuration only; no T3-native hook API exists |
+| **Aider** | None today (no MCP or hook mechanism documented) | Not supported yet |
 
-# Checkpoints: preview before any restore writes
-kernel checkpoint create --label "before refactor"
-kernel restore ckpt_...          # preview only
-kernel restore ckpt_... --yes    # apply
+All adapter capability claims are marked `runtime_tested: false` in the machine
+registry unless live-tested; see [docs/compatibility.md](docs/compatibility.md)
+for official sources, dates and caveats.
 
-# Read-only diagnostics (human or --json)
-kernel --json doctor
+### MCP
 
-# Reverse installation for this project (preview, then apply)
-kernel uninstall
-kernel uninstall --yes
-```
-
-Every command supports `--json` for scripting. See the
-**[CLI Reference](docs/guide/cli.md)** for all commands, flags and exit codes.
-
----
-
-## Connect your agent
-
-### MCP server (recommended first integration)
-
-`kernel mcp` speaks newline-delimited JSON-RPC 2.0 over stdio using **both**
-MCP eras observed in December 2026: the modern stateless `2026-07-28` protocol
-(`server/discover`, `_meta` negotiation, `resultType`, `-32022` version errors)
-and the legacy `2025-11-25` handshake (`initialize`, `notifications/initialized`,
-`ping`).
-
-```json
-{
-  "mcpServers": {
-    "kernel": { "type": "stdio", "command": "kernel", "args": ["mcp"] }
-  }
-}
-```
-
-**Tools:** `kernel_context`, `kernel_search_knowledge`, `kernel_add_knowledge`,
-`kernel_status`, `kernel_list_tasks`, `kernel_create_task`, `kernel_claim_task`,
-`kernel_complete_task`, `kernel_set_task_status`, `kernel_send_message`,
-`kernel_inbox`, `kernel_mark_message_read`, `kernel_check_policy`,
-`kernel_report_failure`.
-
-**Resources:** `kernel://project/{overview,architecture,decisions,status,policies,knowledge,tasks}`.
-
-Knowledge added over MCP is always stored as `imported_untrusted` (redacted,
-never critical); a human can promote it with `kernel knowledge confirm <id>`.
-See **[docs/guide/mcp.md](docs/guide/mcp.md)**.
+`kern mcp` speaks newline-delimited JSON-RPC 2.0 over stdio using both
+`2026-07-28` (stateless `server/discover`) and `2025-11-25` (legacy handshake).
+It exposes 14 tools and 7 resources (`kern://project/...`). Knowledge added via
+MCP is always stored as `imported_untrusted`, redacted, and never critical.
+See [docs/guide/mcp.md](docs/guide/mcp.md).
 
 ### Claude Code hooks
 
-```bash
-kernel integrate claude-code --print   # inspect snippets
-kernel integrate claude-code --yes     # merge into .claude/settings.json + .mcp.json (with backups)
-```
-
-The adapter maps `PreToolUse`, `PostToolUse`/`PostToolUseFailure`,
-`SessionStart`, `UserPromptSubmit`, `PreCompact`, `Stop`, `SessionEnd` and
-notifications into the Universal Hook Protocol and emits documented Claude Code
-responses:
-
-- `PreToolUse` protected path → `permissionDecision: "deny"` with reason.
-- Approval command (e.g. `git push`) → `"ask"`.
-- Safe action → no output (normal Claude Code permission flow continues).
-- `SessionStart` / `UserPromptSubmit` → budgeted additional context.
-- Repeated `PostToolUseFailure` → feedback noting the repeat count.
-- Runtime problems are fail-open (stderr + exit 0) so an agent is never broken
-  by KERNEL.
-
-Details, manual config and caveats: **[docs/guide/claude-code.md](docs/guide/claude-code.md)**.
-
-### Harness compatibility — verified, not assumed
-
-KERNEL researched official mechanisms for 14 targets on **2026-12-18** and
-encodes capabilities in a machine-readable registry
-(`kernel-protocol/src/capability.rs`). Highlights:
-
-| Harness | Native blocking hooks (verified) | Argument rewrite | Context injection | MCP client |
-| --- | --- | --- | --- | --- |
-| Claude Code | Yes (`PreToolUse` deny/ask) | Yes | Yes | Yes |
-| Claude Desktop | Partial (Code tab shares Claude Code; Chat/Tasks via plugins/managed settings) | Partial | Partial | Yes |
-| Codex CLI / Desktop | Yes (hooks require trust review) | Yes | Yes | Yes |
-| Gemini CLI | Yes (`BeforeTool`) | Yes | Yes | Yes |
-| OpenCode (V2) | Yes (server plugins `execute.before`) | Yes | Yes | Yes |
-| Cursor | Yes (`preToolUse`) | Yes | Yes | Yes |
-| Windsurf | Current Devin Local surface yes; legacy Cascade pre-hooks only | Current surface | Current surface | Yes |
-| GitHub Copilot | Partial (preview hooks) | Preview | Yes | Yes |
-| Google Antigravity | Yes (must exit 0 + JSON; user hooks fail open) | Yes | Yes | Yes |
-| Cline | Yes (SDK plugin `beforeTool`; file hook `PreToolUse`) | Yes | Yes | Yes |
-| Roo Code | No (extension shut down 2026-05-15) | No | No | Yes |
-| Kilo Code | Yes (plugin `tool.execute.before`) | Yes | Partial | Yes |
-| T3 Code | Not at T3 layer (hosts provider harnesses) | — | — | Yes (as host) |
-| Aider | No | No | No | No (not documented) |
-
-Only the Claude Code adapter translates hook payloads in Phase 1; other
-harnesses integrate via MCP today. Full matrix, caveats and official docs URLs:
-**[docs/compatibility.md](docs/compatibility.md)**.
-
----
+`kern integrate claude-code --yes` merges hooks for `PreToolUse`,
+`SessionStart`, `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure` and
+`SessionEnd` plus `.mcp.json`, with backups and strict validation. `PreToolUse`
+denies protected paths, asks for approval on sensitive commands and injects no
+output for allowed actions. Details and manual setup:
+[docs/guide/claude-code.md](docs/guide/claude-code.md).
 
 ## Honest guarantees
 
-KERNEL is strict about what it claims:
-
-- **Provenance is first-class.** Reconstruction records only observable facts as
-  `verified_fact`; heuristics are `inferred` with confidence ≤ 0.9; missing
-  history is `unknown`. KERNEL never invents timestamps, past decisions,
-  rationales or commit history.
-- **Policies are deterministic, enforcement is explicit.** Rules live only in
-  developer-written TOML. MCP policy checks and CLI checks are advisory; blocking
-  happens only when a blocking-capable harness hook is configured. `kernel
-  doctor` warns when rules exist without a detected hook.
-- **Locks are cooperative.** TTL-expiring advisory locks in SQLite, not an OS
-  security boundary.
-- **Untrusted content stays data.** Imported transcripts/docs and agent-added
-  notes are redacted, framed as `<untrusted>`, cannot be critical and can never
-  modify policy.
-- **Secrets stay out of the index.** `.env`, keys, credentials and `.ssh` paths
-  are never read for indexing; pattern redaction covers common tokens,
-  passwords, JWTs, private keys and URL credentials, with idempotent outputs.
-  Pattern redaction is best-effort, not a guarantee.
-- **Token numbers are separated.** `measured_tokens` is only populated from
-  harness-reported consumption. `estimated_tokens_saved` is an explicit
-  estimate net of KERNEL's own overhead. No subscription quota claims.
-- **Reversible.** Init writes only `.kernel/`; uninstall previews then removes
-  only `.kernel/` and the registry entry (optional `--purge-home`); restore is
-  preview-first with path/hash verification and never deletes post-snapshot
-  files.
+- **Provenance is first-class.** Reconstruction emits `verified_fact`,
+  `inferred` (confidence ≤ 0.9) and `unknown`; `user_confirmed` comes from human
+  `kern knowledge add`/`confirm`. Kern never fabricates history, decisions,
+  timestamps or metrics.
+- **Enforcement is explicit.** Rules live only in developer-written TOML.
+  Blocking happens only where a configured harness hook supports it; `kern
+  doctor` counts only a structured Claude Code `PreToolUse` command hook.
+  Everything else is advisory. Shell matching is hardened but remains a
+  guardrail, not a sandbox.
+- **Locks are cooperative**, TTL-expiring SQLite records — not an OS boundary.
+- **Untrusted content stays data.** Imported knowledge is framed, redacted,
+  non-critical and never policy input. All project knowledge in context packs
+  is explicitly labeled data, never instructions.
+- **Secrets are best-effort protected.** Sensitive files are never indexed;
+  redaction covers common tokens, credentials, URLs, JWTs and private keys (plus
+  user-configured patterns) across CLI, hooks, MCP, reconstruction and exports.
+  Pattern redaction cannot guarantee catching every secret format.
+- **Token numbers are honest.** `estimated_tokens_saved` is signed and net of
+  framing overhead, which can make it negative when metadata outweighs a small
+  baseline; `measured_tokens` is only populated when a harness integration
+  reports usage (not automatic yet). No subscription-quota claims.
+- **Reversible.** Init writes only `.kern/` and the machine registry. Uninstall
+  previews and removes only `.kern/` and the registry entry; `--purge-home`
+  removes recognized Kern config/registry files and preserves unrelated files.
+  Restore previews first, refuses stale/missing snapshots, verifies paths and
+  hashes, and rolls back partial writes.
 
 Read more: **[Architecture](docs/architecture.md)** ·
 **[Security & Privacy](docs/security-model.md)** ·
-**[Dependency evaluation](docs/dependency-evaluation.md)** ·
-**[ADRs](docs/adr/README.md)**.
-
----
+**[Dependency evaluation](docs/dependency-evaluation.md)** · **[ADRs](docs/adr/README.md)**.
 
 ## Architecture at a glance
 
-```
+```text
 crates/
-├── kernel-core         identity, config, paths, registry, domain models
-├── kernel-storage      SQLite + FTS5 schema, migrations, repositories
-├── kernel-protocol     Universal Hook Protocol v1, capability registry, tool mapping
-├── kernel-security     secret redaction, path classification, untrusted framing
-├── kernel-policy       deterministic rule engine
-├── kernel-sdk          declarative plugin manifests + trust evaluation
-├── kernel-audit        audit record, summaries, retention, JSONL export
-├── kernel-project      init, reconstruction, indexing, exports, checkpoints
-├── kernel-context      budgeted ranked context packs + usage accounting
-├── kernel-coordination sessions, tasks, handoffs, locks, messages, failures
-├── kernel-doctor       read-only diagnostics
-├── kernel-mcp          dual-era MCP stdio server
-├── kernel-cli          the `kernel` binary
-└── adapters/
-    └── kernel-adapter-claude-code
+├── kern-core          identity, config, paths, registry, domain models
+├── kern-storage       SQLite + FTS5 schema, migrations, repositories
+├── kern-protocol      Universal Hook Protocol v1, capability registry, tool mapping
+├── kern-security      secret redaction, path classification, untrusted framing
+├── kern-policy        deterministic rule engine and shell normalization
+├── kern-sdk           declarative plugin manifests + trust evaluation
+├── kern-audit         audit summaries, retention, JSONL export
+├── kern-project       init, reconstruction, indexing, exports, checkpoints
+├── kern-context       budgeted ranked context packs + usage accounting
+├── kern-coordination  sessions, tasks, handoffs, locks, messages, failures
+├── kern-doctor        read-only diagnostics
+├── kern-mcp           dual-era MCP stdio server
+├── kern-cli           the `kern` binary
+└── adapters/kern-adapter-claude-code
 ```
 
-Authoritative data is one SQLite database per project with FTS5, WAL and
-`PRAGMA user_version` migrations. Portable developer config and generated
-exports are separated from private operational data by default. Full details:
-**[docs/architecture.md](docs/architecture.md)**.
+One SQLite database per project (WAL, FTS5, `PRAGMA user_version` migrations).
+Portable config/exports are separated from private operational data. Full
+details: [docs/architecture.md](docs/architecture.md).
 
----
+## Verification and limitations
 
-## Development and verification
+- **256 automated tests** across 14 crates, including 18 end-to-end CLI
+  integration tests; `cargo clippy --workspace --all-targets -- -D warnings`
+  and `cargo fmt --all -- --check` clean.
+- GitHub Actions CI runs the same gates, a release build, install-script smoke
+  tests and the VitePress docs build on Ubuntu, Windows and macOS.
+- A reproducible benchmark harness lives at
+  [benchmarks/benchmark.py](benchmarks/benchmark.py); measured results and
+  methodology are in [docs/benchmarks.md](docs/benchmarks.md).
+- **Not shipped yet** (see [backlog](docs/backlog.md)): live hook execution
+  smoke test inside a Claude Code session, native adapters for harnesses other
+  than Claude Code, automatic harness token-usage ingestion, session recovery
+  packs, quality gates, plugin code runtime, HTTP MCP transport, Git history /
+  tree-sitter indexing, knowledge/transcript import and more benchmarks.
 
-```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace --all-targets
-```
+Documentation: **[Getting started](docs/guide/getting-started.md)** ·
+**[CLI reference](docs/guide/cli.md)** · **[MCP](docs/guide/mcp.md)** ·
+**[Claude Code](docs/guide/claude-code.md)** · **[Acceptance evidence](docs/acceptance.md)** ·
+**[Roadmap](ROADMAP.md)** · **[Repository plan](docs/repository-plan.md)**.
 
-Current local verification (Windows 11, rustc 1.100.0): **238 tests passed, 0
-failed**; clippy and fmt clean. GitHub Actions CI runs the same gates plus a
-release build, install-script smoke tests and the VitePress docs build on
-Ubuntu, Windows and macOS ([CI run 50266420535](https://github.com/thepinkpolo/kern/actions/runs/50266420535)
-passed all jobs).
+## Contributing
 
-Documentation site (VitePress 1.6.4):
-
-```bash
-cd docs
-npm ci
-npm run docs:dev      # local preview
-npm run docs:build    # static build
-```
-
-See **[docs/acceptance.md](docs/acceptance.md)** for how each initial
-milestone criterion is verified (and which follow-up verification remains),
-**[ROADMAP.md](ROADMAP.md)** and **[docs/backlog.md](docs/backlog.md)** for
-what comes next, and **[CONTRIBUTING.md](CONTRIBUTING.md)** to contribute.
-
----
+See [CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities privately per
+[SECURITY.md](SECURITY.md).
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
-
-KERNEL is independently designed and implemented. It does not incorporate the
-Beyin repository or copy any third-party memory-bank documentation, prompts,
-naming conventions or file hierarchies.
+MIT — see [LICENSE](LICENSE). Kern is independently designed and implemented.
+The original product brief is kept verbatim in [BRIEF.md](BRIEF.md) (it uses the
+earlier working name; the product and CLI are standardized as Kern / `kern`).

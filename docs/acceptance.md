@@ -1,51 +1,98 @@
 # Initial Milestone Acceptance Criteria
 
 This page records the Phase 1 acceptance criteria from the founding brief and
-how each one is verified in this repository. Verification is evidence-based:
-a checked box points to automated tests or reproducible commands.
+how each one is verified in this repository. Verification is evidence-based: a
+checked box points to automated tests or reproducible commands.
 
-Legend: **Met** = implemented and covered by automated tests in this
-repository; **Partially verified** = mechanism implemented and tested at
-protocol/unit level, with a named follow-up for end-to-end runtime verification.
+Legend: **Met** = implemented and covered by automated tests/reproducible
+checks in this repository; **Partially verified** = mechanism implemented and
+tested at protocol/CLI level with a named follow-up for live end-to-end
+verification.
 
 ## Criteria and evidence
 
 | # | Criterion | Status | Evidence |
 | --- | --- | --- | --- |
-| 1 | KERNEL can be installed on supported operating systems. | Met | Single Rust workspace with MSRV 1.89. `scripts/install.sh` and `scripts/install.ps1` build the release binary and copy only the executable. Local verification: release build on Windows 11 (MSVC), installer copy to a temp prefix, `kernel --version`. Cross-platform CI run [50266420535](https://github.com/thepinkpolo/kern/actions/runs/50266420535) passed fmt/clippy/tests, release build and install-script smoke tests on Ubuntu, Windows and macOS. |
-| 2 | An existing project without Git history can be initialized. | Met | `init_without_git_preserves_source_and_builds_verified_baseline` (CLI integration test) initializes a non-Git fixture. `kernel-project` unit tests cover no-Git gap, manifest parsing and refresh. |
-| 3 | Initialization does not modify existing application source files. | Met | Same CLI test snapshots every project file before `init` and asserts byte equality afterwards. `kernel-project` tests assert the same and init refuses to overwrite an existing `.kernel/`. |
-| 4 | A verified project baseline can be created. | Met | Reconstruction emits `verified_fact`, `inferred`, `user_confirmed` and `unknown` entries with source, observed timestamp and confidence. Tests assert manifest facts (package name/version), language/test/doc/config facts, inferred layout and explicit unknown gaps. `kernel-project`: 33 tests. |
-| 5 | Project knowledge persists between sessions. | Met | `knowledge_persists_between_processes_and_context_keeps_critical_rules` runs separate CLI processes: add → show → FTS search → context pack. SQLite WAL persistence in `kernel-storage` tests. |
-| 6 | At least one verified agent integration can access project knowledge. | Partially verified | MCP server: `mcp_server_speaks_legacy_and_modern_protocols` drives a real subprocess through legacy `initialize`, `tools/list`, modern `server/discover` and `tools/call kernel_context`; `kernel-mcp` has 11 tests including knowledge add/search, tasks, policy and failures. Claude Code hook adapter: 18 tests plus CLI test `claude_code_hook_enforces_policy_and_reports_context` verifying deny/ask/allow responses, critical-rule injection, repeated-failure feedback and session end. `kernel integrate claude-code --yes` writes documented config shapes and is tested. **Remaining verification:** a live end-to-end smoke test inside a real Claude Code session has not been recorded, so `runtime_tested` remains `false` in the adapter registry (tracked in backlog). |
-| 7 | Agent Doctor accurately reports available and unavailable capabilities. | Met | `kernel-doctor` 10 tests cover healthy/unhealthy projects, broken hook configs, advisory-only policy warnings, stale knowledge/sessions/locks/tasks, plugin errors, invalid global/project config, read-only guarantee and PATH detection. Capability registry tests assert honest negative claims (e.g. Roo Code/Aider cannot block). CLI test `doctor_json_reports_health_and_detects_broken_configs`. |
-| 8 | Multiple projects remain isolated. | Met | `multiple_projects_remain_isolated` shares one `KERNEL_HOME` across two projects and asserts project B cannot search project A knowledge while the registry lists both. Each project has its own `.kernel/state/kernel.db`. |
-| 9 | Installation can be safely reversed. | Met | `uninstall_preview_and_apply_remove_only_kernel_data` and `purge_home_removes_machine_level_files` verify preview makes no changes, `--yes` removes only `.kernel/` and the registry entry, application source remains intact, and `--purge-home` cleans machine-level files. `kernel-project` tests cover checkpoint restore preview/no-overwrite and checkpoint path traversal rejection. |
-| 10 | Automated tests and cross-platform CI pass. | Met | Local run on Windows 11 (rustc 1.100.0): `cargo test --workspace --all-targets` — **238 passed, 0 failed**; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo fmt --all -- --check` clean; VitePress docs build passes. GitHub Actions CI run [50266420535](https://github.com/thepinkpolo/kern/actions/runs/50266420535) passed all jobs: `test (ubuntu-latest)`, `test (windows-latest)`, `test (macos-latest)` and `docs build`. |
+| 1 | Kern can be installed on supported operating systems. | Met (prebuilt infrastructure verified locally; hosted release workflow ready) | Single Rust workspace (MSRV 1.89). `scripts/install.sh` and `scripts/install.ps1` download checksum-verified prebuilt release binaries by default (no Rust required); `--from-source` builds from a checkout. Local verification on Windows 11: release build, package script produced `kern-x86_64-pc-windows-msvc.zip` + `.sha256`, installer downloaded it from a local HTTP mirror, verified SHA-256, installed `kern.exe` (`kern --version` = `kern 0.1.0`), rejected a tampered checksum without installing, uninstalled cleanly, and `-FromSource -NoBuild` worked. Cross-platform release workflow `.github/workflows/release.yml` builds Linux x86_64/aarch64, macOS x86_64/arm64 and Windows x86_64 natively and publishes assets on `v*` tags or manual dispatch. |
+| 2 | An existing project without Git history can be initialized. | Met | `init_without_git_preserves_source_and_builds_verified_baseline` initializes a non-Git fixture. A realistic non-Git, no-docs legacy JS/Node project (11 files incl. migrations, deploy, `.env`, binary asset) was initialized end-to-end; 11 files indexed, 2 skipped (`.env`, binary), 16 knowledge entries including explicit unknown gaps. `kern-project` has 36 tests. |
+| 3 | Initialization does not modify existing application source files. | Met | CLI test snapshots every project file before `init` and asserts byte equality afterwards; `kern-project` tests assert the same; `init` refuses to overwrite `.kern/`; init no longer creates machine-level `config.toml` as a side effect. |
+| 4 | A verified project baseline can be created. | Met | Reconstruction emits `verified_fact`, `inferred` (confidence ≤ 0.9) and `unknown` entries with source/observed time/confidence; `user_confirmed` is not fabricated by reconstruction and comes only from human `kern knowledge add` / `kern confirm`. Tests assert manifest facts, language/test/doc/config facts, inferred layout, explicit unknown gaps, stored derived ownership and bounded/redacted manifest fields. |
+| 5 | Project knowledge persists between sessions. | Met | `knowledge_persists_between_processes_and_context_keeps_critical_rules` runs separate CLI processes: add → show → FTS search → context pack; manual `verified_fact` knowledge survives `kern index` (schema v2 derived-owner test). SQLite WAL persistence covered by storage tests. |
+| 6 | At least one verified agent integration can access project knowledge. | Partially verified | **MCP (live connection verified):** in an isolated `CLAUDE_CONFIG_DIR`/HOME on 2026-12-18, `claude mcp add -s local kern -e KERN_HOME=... -- kern mcp` followed by `claude mcp list` reported `kern ... ✔ Connected` with Claude Code 2.1.352. Codex 0.179.0 parsed an isolated `[mcp_servers.kern]` config (`codex mcp list`) and OpenCode 2.6.3 parsed `mcp.servers` config (`opencode debug config`); no live tool invocation was done for them. **Claude Code hook adapter:** 18 unit tests + CLI integration test verify PreToolUse deny/ask/allow, true SessionStart context, repeated-failure feedback, session end, absolute-path protection, redaction; generated config includes `PostToolUseFailure`. **Remaining:** a live hook execution smoke test inside a real Claude Code session (model-driven tool calls) is not yet recorded, so registry `runtime_tested` stays `false`. |
+| 7 | Agent Doctor accurately reports available and unavailable capabilities. | Met | `kern-doctor` has 11 tests: healthy/unhealthy project, broken hooks/config, advisory-only warning, stale knowledge/sessions/locks/tasks, plugins, checkpoints, read-only guarantee, PATH probe, PATH/MCP detection, global config errors and structured-enforcement detection (substring in `.cursor/hooks.json`, non-PreToolUse or non-command handlers are **not** counted; a real Claude `PreToolUse` command handler invoking the Kern hook is). Capability registry tests assert honest negative claims (e.g. Roo Code/Aider cannot block). |
+| 8 | Multiple projects remain isolated. | Met | `multiple_projects_remain_isolated` shares one `KERN_HOME` across two projects and asserts project B cannot search project A knowledge while the registry lists both; concurrency tests verify 8 parallel registry registrations keep all entries and 8 concurrent session registrations of one external id produce one row. |
+| 9 | Installation can be safely reversed. | Met | `uninstall_preview_and_apply_remove_only_kern_data` and `purge_home_removes_machine_level_files` verify preview makes no changes and `--yes` removes only `.kern/` + registry entry. `purge_home_preserves_unrelated_files_in_custom_home` verifies unrelated files in `KERN_HOME` survive and the directory is kept non-empty. Restore tests cover preview-only, stale-preview refusal, missing-blob refusal, symlink-escape refusal, traversal rejection and user-confirmed preservation by indexing. |
+| 10 | Automated tests and cross-platform CI pass. | Met locally; hosted CI verified on prior matrix run | Local Windows 11 (rustc 1.100.0): `cargo test --workspace --all-targets` — **256 passed, 0 failed** (18 CLI integration tests + unit tests across 14 crates); `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo fmt --all -- --check` clean; VitePress docs build passes. Hosted CI run [50266420535](https://github.com/thepinkpolo/kern/actions/runs/50266420535) passed all four jobs earlier in Phase 1; the final audit/rebrand revision is re-verified by the workflow (`fmt` on Linux, `test/clippy/release/install-smoke` on Ubuntu/Windows/macOS, `docs build` on Ubuntu). |
+
+## Audit hardening verified in this revision
+
+- **Secret handling:** redaction now covers hook audit subjects/details/decision
+  copies/previews, failure commands/signatures, policy-check audit targets and
+  details, CLI task titles/descriptions/evidence, CLI messages, knowledge
+  source/tags, MCP add/complete/message/failure/task/status inputs and outputs
+  and exports; machine-level `redaction.extra_patterns` are honored across CLI,
+  hooks, MCP, reconstruction and exports. Sensitive path list extended
+  (`.git-credentials`, `auth.json`, `token.json`, service-account JSON, cloud
+  config directories, `*.secret`, `.docker/config.json`). Tests assert secrets
+  never appear in CLI JSON outputs, audit/failures/tasks/messages/knowledge or
+  exports.
+- **Policy hardening:** absolute file targets are relativized to the project
+  root in CLI, hooks and MCP; command matching handles quote-aware segments,
+  single `&`, `$()`/backticks, shell `-c`/`cmd /c`/PowerShell `-Command`,
+  wrappers (`sudo`, `env`, `timeout`, `xargs`, ...), executable basenames,
+  `git` global options, destructive `rm` flag/target canonicalization and
+  prefix aliases; 19 deny variants, 8 approval variants and quoted/harmless
+  controls are asserted in policy tests. Doctor no longer counts arbitrary
+  substrings as enforcement. This remains a heuristic guardrail, not a shell
+  sandbox.
+- **State integrity:** task claim/release/update/status/complete use atomic
+  conditional SQL with a concurrent claim test (exactly one winner); handoff
+  updates ownership and message in one transaction; session registration is
+  insert-if-absent with a concurrent test; index refresh runs in one immediate
+  transaction; exports are written atomically; schema v2 explicitly marks
+  reconstruction-derived knowledge so manual `verified_fact`/`inferred` entries
+  survive indexing (migration test covers v1→v2).
+- **Data-loss protection:** checkpoint restore refuses missing blobs and stale
+  previews, rejects symlink/reparse escapes, writes atomically with rollback;
+  scanner refuses symlink escapes even when `follow_symlinks` is enabled;
+  `--purge-home` removes only recognized Kern files and preserves unrelated
+  ones; `integrate` validates both config files and shapes before writing,
+  writes atomically and uses collision-proof backups.
+- **Context & accounting:** budget checks reserve the closing tag so
+  non-critical packs stay within budget; closing-tag reservation has a
+  sweep-budget test; `estimated_tokens_saved` is signed and net of framing
+  overhead, and `usage summary` no longer deducts overhead twice. Measured vs.
+  estimated separation is covered by tests; actual measured benefit/overhead is
+  documented in [benchmarks.md](benchmarks.md).
 
 ## Non-negotiable principle checks
 
 - **No mandatory cloud / account / paid API / Git:** offline test suite uses
-  only local files and SQLite; no network calls in KERNEL crates.
+  only local files and SQLite; no network calls in Kern crates.
 - **No telemetry:** no telemetry or analytics dependency exists.
 - **Honest capabilities:** every adapter manifest carries `verification`,
   `runtime_tested` and per-capability `Supported/Partial/Unsupported/Unknown`;
-  all built-ins ship `runtime_tested = false`.
+  all built-ins ship `runtime_tested = false`; only Claude Code has a shipped
+  native hook adapter. Capability matrix documents harness mechanisms, not
+  shipped Kern adapters.
 - **Provenance & no fabrication:** reconstruction records gaps as `unknown`
-  and never invents history; `DECISIONS.md` states when no decisions are
-  recorded.
+  and never invents history; decisions are not fabricated; baseline fields are
+  bounded and redacted.
 - **Untrusted data cannot override policy:** imported/untrusted entries cannot
-  be critical (storage test), policy config is loaded only from TOML, and
-  untrusted blocks are framed in context packs.
-- **Reversible install:** `init` refuses to overwrite; `uninstall` previews and
-  requires `--yes`; `.kernel/.gitignore` excludes operational data.
-- **No destructive silent operations:** restore previews and validates paths and
-  hashes; task completion requires evidence; failures are surfaced.
+  be critical, cannot alter TOML policies; context header labels all knowledge
+  as data; imported MCP search hits are framed; imports are not executed.
+- **Reversible install:** init refuses to overwrite; uninstall previews and
+  requires `--yes`; `.kern/.gitignore` excludes operational data.
+- **No destructive silent operations:** restore previews and validates; task
+  completion requires evidence; failures are surfaced; hooks fail open on
+  runtime errors but report on stderr.
 
 ## Follow-up verification items (not blocking Phase 1 code)
 
-1. Record a live Claude Code hook + MCP smoke test inside a real Claude Code
-   session and set `runtime_tested: true` for `claude-code` (with the
-   environment/version documented).
-2. Add adapter contract tests and live smoke tests for additional harnesses as
-   their adapters land (backlog Phase 1/5).
+1. Record a live Claude Code hook execution session (PreToolUse deny/ask/allow +
+   SessionStart context) and set `runtime_tested: true` for the hook adapter.
+2. Publish a tagged GitHub Release through `.github/workflows/release.yml` and
+   run the documented installers against the real release assets.
+3. Add native adapters and live contract tests for additional harnesses (Codex,
+   Gemini CLI, OpenCode, Cursor, Windsurf, Antigravity, Cline, Kilo Code) as
+   they land.

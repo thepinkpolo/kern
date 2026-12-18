@@ -1,4 +1,4 @@
-# Contributing to KERNEL
+# Contributing to Kern
 
 Thank you for helping build harness-agnostic infrastructure for AI coding
 agents. Please read the architecture and acceptance rules before opening a PR.
@@ -34,30 +34,30 @@ the VitePress docs site.
 ```bash
 cargo build
 cargo test --workspace
-cargo run -p kernel-cli -- --help
+cargo run -p kern-cli -- --help
 ```
 
-Use an isolated KERNEL home when experimenting:
+Use an isolated Kern home when experimenting:
 
 ```bash
-KERNEL_HOME=/tmp/kernel-home cargo run -p kernel-cli -- doctor
+KERN_HOME=/tmp/kern-home cargo run -p kern-cli -- doctor
 ```
 
-(PowerShell: `$env:KERNEL_HOME = "$env:TEMP\kernel-home"`.)
+(PowerShell: `$env:KERN_HOME = "$env:TEMP\kern-home"`.)
 
 ## Adding a harness adapter
 
 1. Verify the harness's official docs (hook schema, config paths, failure
    semantics, MCP support). Add or update the entry in
-   `kernel-protocol/src/capability.rs` with `verification`, capabilities,
+   `kern-protocol/src/capability.rs` with `verification`, capabilities,
    `docs`, and `checked_on`. Mark `runtime_tested: false` until a live test
    exists.
-2. Add a crate under `crates/adapters/kernel-adapter-<harness>` implementing
-   event normalization into `kernel_protocol::event::EventEnvelope` and
+2. Add a crate under `crates/adapters/kern-adapter-<harness>` implementing
+   event normalization into `kern_protocol::event::EventEnvelope` and
    response builders for only the capabilities the harness actually supports.
 3. Add fixtures/snapshot tests from documented payload shapes. Keep example
    payloads free of real secrets.
-4. Wire `kernel hook <harness>` and add `integrate` snippets/docs. Never claim
+4. Wire `kern hook <harness>` and add `integrate` snippets/docs. Never claim
    enforcement the harness does not provide.
 
 ## Changing state or policy semantics

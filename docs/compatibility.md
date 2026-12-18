@@ -5,9 +5,9 @@
 > installed locally: `claude 2.1.352`, `codex-cli 0.179.0`, OpenCode docs
 > observed at v2.6.3).
 >
-> This is a research matrix, **not** a claim that KERNEL ships working adapters
+> This is a research matrix, **not** a claim that Kern ships working adapters
 > for every harness. The machine-readable version of this matrix lives in
-> `kernel-protocol`'s adapter registry (`builtin_adapters()`), where each entry
+> `kern-protocol`'s adapter registry (`builtin_adapters()`), where each entry
 > records `verification`, `runtime_tested`, capabilities, mechanisms and
 > documentation URLs. Documentation can change; verify before relying on any
 > enforcement claim.
@@ -20,10 +20,27 @@
 - **Unsupported** — official docs explicitly show no such mechanism (or no
   mechanism was found and none is documented); do not rely on it.
 - **Unknown** — not verified in official docs.
-- `runtime_tested: false` for all adapters in Phase 1; only the Claude Code
-  adapter's payload/output mapping has automated unit tests so far.
+- The columns below describe each **harness's own documented mechanisms**
+  (from official docs, 2026-12-18), not what Kern ships. Kern ships one native
+  hook adapter (Claude Code) and a dual-era MCP server usable by any MCP
+  client; no other harness adapter crate exists yet.
+- The registry has **14 adapter ids** (`codex` covers both Codex CLI and Codex
+  Desktop, so this doc shows 15 surfaces). All registry entries carry
+  `runtime_tested: false`, meaning no full model-driven hook session has been
+  recorded; MCP transport/connection verification is reported separately below.
 
-## Matrix
+## What Kern actually ships (v0.1.0)
+
+| Harness | Kern integration shipped | Latest verification (2026-12-18) |
+| --- | --- | --- |
+| Claude Code 2.1.352 | Native hook adapter (`kern hook claude-code`), `kern integrate claude-code` config merge, MCP config snippet | MCP server added as local MCP server in an isolated config dir; `claude mcp list` reported `kern ... ✔ Connected`. Hook payload/response mapping covered by 18 unit tests and CLI integration tests; live hook execution inside a session **not yet recorded** |
+| Codex 0.179.0 (CLI/Desktop) | MCP server (manual `[mcp_servers.kern]`); no native hook adapter | `codex mcp list` / `mcp get` parsed an isolated config with `enabled`; no MCP health-check command exists; no live tool invocation performed |
+| OpenCode 2.6.3 | MCP server (manual `mcp.servers`); no native hook adapter | `opencode debug config --standalone` parsed the isolated config; `opencode mcp list` was unreliable in testing and did not show the server; no live invocation performed |
+| Claude Desktop, Gemini CLI, Cursor, Windsurf, Copilot, Cline, Roo Code, Kilo Code, Antigravity | MCP server can be configured per client docs; no Kern-native hook adapter or config writer | Not live-verified; only harness capabilities documented below |
+| T3 Code 0.1.16 | MCP server can be configured in T3 as an MCP host for provider sessions; no T3-native hook API exists | `t3 status --json` read-only check only; provider MCP behavior not verified |
+| Aider 0.86.2 | None (no MCP or hooks documented) | Not supported |
+
+## Matrix (harness-native capabilities)
 
 | Harness | Native interception mechanism | Block tool call | Modify tool args | Inject context | MCP client | Key instruction files | Hook config paths (examples) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -43,23 +60,24 @@
 | **T3 Code** | No T3-native tool-call hook API found; T3 is an MCP host that injects configured servers into provider sessions; provider hooks still apply | Not verified at T3 layer | Not verified | Not verified | Supported as host (`~/.t3/userdata/settings.json` `mcpServers`) | Provider-native | Provider-native |
 | **Aider** | None; lint/test commands are post-edit feedback loops, not gates | Unsupported | Unsupported | Unsupported | Unsupported (not documented; no MCP in 0.86.2) | `read: [CONVENTIONS.md]` in `.aider.conf.yml` | — |
 
-## What KERNEL can and cannot claim
+## What Kern can and cannot claim
 
 1. **Hooks are not a universal security boundary.** Claude Code, Codex,
    Gemini CLI, OpenCode, Cursor, Windsurf, Cline, Kilo Code and Antigravity
    each document some blocking hooks, but failure semantics differ: for example
    Codex requires trusting project hooks by hash, Antigravity user/workspace
    hook failures fail open, Copilot hook timeouts fail open, and Cursor cloud
-   agents load only project hooks and command hooks. KERNEL reports these
+   agents load only project hooks and command hooks. Kern reports these
    caveats and never labels a cooperative lock or advisory MCP policy check as
    enforcement.
-2. **MCP is the broadest common denominator.** Almost every target (except
-   Aider) documents an MCP client. Therefore `kernel mcp` is the first
+2. **MCP is the broadest common denominator.** Almost every target (all except
+   Aider) documents an MCP client. Therefore `kern mcp` is the first
    knowledge-access integration, while native hooks are added per harness where
-   blocking or context injection is genuinely supported.
+   blocking or context injection is genuinely supported. MCP is not a native
+   hook: MCP clients get tools/resources, not automatic PreToolUse blocking.
 3. **Instruction files are not trusted configuration.** Any harness reading
    `AGENTS.md`/`CLAUDE.md` treats it as model context, not an enforcement
-   config. KERNEL does not use instruction files to override or define policy.
+   config. Kern does not use instruction files to override or define policy.
 4. **Transcripts are provider-internal.** Hook payloads carry `transcript_path`
    in several harnesses, but formats are explicitly unstable (Claude Code
    documents its JSONL format as internal). Importing transcripts requires user
@@ -209,7 +227,7 @@ Official specification observed 2026-12-18:
 - stdio transport is newline-delimited JSON-RPC on stdin/stdout; stdout carries
   only protocol messages, logs go to stderr.
 
-KERNEL's MCP server implements both eras. See ADR-0004.
+Kern's MCP server implements both eras. See ADR-0004.
 Sources: `https://modelcontextprotocol.io/specification/latest`,
 `https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio`,
 `https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle`.

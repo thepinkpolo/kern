@@ -1,14 +1,14 @@
-# KERNEL Architecture
+# Kern Architecture
 
 > Status: Phase 0 proposal, revised with Phase 1 implementation evidence (2026-12-18).
-> This document describes how KERNEL is put together, why the boundaries exist,
+> This document describes how Kern is put together, why the boundaries exist,
 > and which guarantees each layer actually provides.
 
 ## 1. Vision in one paragraph
 
-KERNEL is the infrastructure layer between AI coding agents and a software
+Kern is the infrastructure layer between AI coding agents and a software
 project. Models, harnesses and providers change; a project's verified knowledge,
-rules, operational history and working continuity should not. KERNEL stores that
+rules, operational history and working continuity should not. Kern stores that
 state locally, exposes it through portable interfaces (CLI, hooks, MCP), and
 coordinates multiple agents without depending on any single vendor.
 
@@ -19,37 +19,37 @@ Remember. Protect. Coordinate. Optimize.
 
 | Principle | Architectural consequence |
 | --- | --- |
-| Local-first, no mandatory cloud | Everything works against a per-project SQLite file; no network calls are made by KERNEL itself. |
-| Harness-agnostic | A normalized event protocol and a capability registry sit between harness adapters and KERNEL modules. Nothing in core knows about a specific vendor. |
+| Local-first, no mandatory cloud | Everything works against a per-project SQLite file; no network calls are made by Kern itself. |
+| Harness-agnostic | A normalized event protocol and a capability registry sit between harness adapters and Kern modules. Nothing in core knows about a specific vendor. |
 | Honest capabilities | Adapters declare `Supported` / `Partial` / `Unsupported` / `Unknown`. Policies are enforced only where a blocking mechanism exists; elsewhere they are explicitly advisory. |
 | Provenance is first-class | Every knowledge item carries how it was obtained (`verified_fact`, `inferred`, `user_confirmed`, `unknown`, `imported_untrusted`), its source, observation timestamp and optional confidence. |
 | Never fabricate | Reconstruction derives facts only from observable project sources. Missing history is recorded as `unknown`, not reconstructed. |
 | Untrusted content stays data | Imported transcripts, external documents and agent-submitted notes cannot modify policies or become critical rules. |
-| Reversible by default | `kernel init` only creates files under `.kernel/`; `kernel uninstall` removes them and the registry entry without touching application source. |
+| Reversible by default | `kern init` only creates files under `.kern/`; `kern uninstall` removes them and the registry entry without touching application source. |
 | One small native binary | Synchronous Rust, no background daemon in Phase 1, one process per CLI/hook invocation. |
 
 ## 3. Workspace layout
 
-KERNEL is a Cargo workspace. Crates exist only where a real boundary exists.
+Kern is a Cargo workspace. Crates exist only where a real boundary exists.
 
 ```
 kern/
 ├── crates/
-│   ├── kernel-core        # identity, config, paths, models, registry
-│   ├── kernel-storage     # SQLite + FTS5 schema and repositories
-│   ├── kernel-protocol    # versioned events, capability registry, tool mapping
-│   ├── kernel-security    # redaction, path classification, untrusted framing
-│   ├── kernel-policy      # deterministic rule evaluation
-│   ├── kernel-sdk         # declarative plugin manifests + trust evaluation
-│   ├── kernel-audit       # audit summaries, retention, JSONL export
-│   ├── kernel-project     # init, reconstruction, indexing, exports, checkpoints
-│   ├── kernel-context     # budgeted, ranked context packs + usage accounting
-│   ├── kernel-coordination# sessions, tasks, handoffs, locks, messaging, health
-│   ├── kernel-doctor      # read-only diagnostics
-│   ├── kernel-mcp         # dual-era MCP stdio server
-│   ├── kernel-cli         # the `kernel` binary
+│   ├── kern-core        # identity, config, paths, models, registry
+│   ├── kern-storage     # SQLite + FTS5 schema and repositories
+│   ├── kern-protocol    # versioned events, capability registry, tool mapping
+│   ├── kern-security    # redaction, path classification, untrusted framing
+│   ├── kern-policy      # deterministic rule evaluation
+│   ├── kern-sdk         # declarative plugin manifests + trust evaluation
+│   ├── kern-audit       # audit summaries, retention, JSONL export
+│   ├── kern-project     # init, reconstruction, indexing, exports, checkpoints
+│   ├── kern-context     # budgeted, ranked context packs + usage accounting
+│   ├── kern-coordination# sessions, tasks, handoffs, locks, messaging, health
+│   ├── kern-doctor      # read-only diagnostics
+│   ├── kern-mcp         # dual-era MCP stdio server
+│   ├── kern-cli         # the `kern` binary
 │   └── adapters/
-│       └── kernel-adapter-claude-code  # Claude Code hook schema + outputs
+│       └── kern-adapter-claude-code  # Claude Code hook schema + outputs
 ├── docs/                  # architecture, ADRs, compatibility, VitePress site
 ├── .github/workflows/     # cross-platform CI, docs build
 ├── tests/                 # workspace-level fixtures (if needed)
@@ -59,19 +59,19 @@ kern/
 Dependency direction is strictly acyclic:
 
 ```
-kernel-core
-  ├─ kernel-storage
-  │    ├─ kernel-project ── kernel-security
-  │    ├─ kernel-context ── kernel-security
-  │    ├─ kernel-coordination
-  │    ├─ kernel-audit
-  │    └─ kernel-doctor
-  ├─ kernel-security
-  ├─ kernel-policy
-  ├─ kernel-protocol ── kernel-adapter-claude-code
-  └─ kernel-sdk
-kernel-mcp ── project, context, coordination, policy, security, protocol
-kernel-cli ── everything
+kern-core
+  ├─ kern-storage
+  │    ├─ kern-project ── kern-security
+  │    ├─ kern-context ── kern-security
+  │    ├─ kern-coordination
+  │    ├─ kern-audit
+  │    └─ kern-doctor
+  ├─ kern-security
+  ├─ kern-policy
+  ├─ kern-protocol ── kern-adapter-claude-code
+  └─ kern-sdk
+kern-mcp ── project, context, coordination, policy, security, protocol
+kern-cli ── everything
 ```
 
 ### Why these boundaries
@@ -92,17 +92,17 @@ kernel-cli ── everything
 
 ## 4. On-disk data model
 
-### Project level (`<project>/.kernel/`)
+### Project level (`<project>/.kern/`)
 
 ```
-.kernel/
+.kern/
 ├── config.toml          # developer-owned, deterministic policies & context settings (safe to commit)
 ├── .gitignore           # generated; excludes state/, checkpoints/, *.db etc. by default
 ├── state/
-│   └── kernel.db        # authoritative SQLite database (WAL); private operational data
+│   └── kern.db        # authoritative SQLite database (WAL); private operational data
 ├── exports/             # generated Markdown + knowledge.json (portable, may be committed by choice)
 ├── checkpoints/<id>/    # optional snapshots: manifest.json + files/
-└── plugins/<name>/      # declarative plugin manifests (kernel-plugin.toml)
+└── plugins/<name>/      # declarative plugin manifests (kern-plugin.toml)
 ```
 
 Rules:
@@ -111,15 +111,15 @@ Rules:
    their header.
 2. **Portable vs private**: `config.toml` and generated exports are designed to
    be shareable. The database contains sessions, tasks, locks, messages, audit
-   records and transcripts-like operational history, so `.kernel/.gitignore`
-   excludes `state/` and `checkpoints/` by default. KERNEL never edits the
+   records and transcripts-like operational history, so `.kern/.gitignore`
+   excludes `state/` and `checkpoints/` by default. Kern never edits the
    project's root `.gitignore`.
-3. **Machine level** (`~/.kernel`, override `KERNEL_HOME`) holds only
+3. **Machine level** (`~/.kern`, override `KERN_HOME`) holds only
    `config.toml` (redaction and plugin trust defaults) and `registry.json`
    (convenience index of initialized projects). Losing the registry never loses
    project data; project knowledge always lives with the project.
 
-### SQLite schema (version 1)
+### SQLite schema (version 2)
 
 - `knowledge` — id, kind, title, content, provenance, source, source_path,
   confidence, critical, tags, observed_at, valid_until, created_at, updated_at,
@@ -133,17 +133,19 @@ Rules:
   `(resource, session_id)` supporting shared holders), `messages`.
 - `audit` — append-only structured records with outcome and matched policy rule.
 - `usage_events` — measured tokens, estimated tokens saved, bytes returned and
-  KERNEL overhead kept in separate columns.
+  Kern overhead kept in separate columns.
 - `failures` — normalized failure signatures with repeat counts and resolution.
 
-Migrations use `PRAGMA user_version`. A database newer than the binary is
-rejected with a clear error instead of being modified. WAL mode plus a 5-second
-busy timeout allows several CLI or hook processes on one project; writes are
-short and transactional.
+Migrations use `PRAGMA user_version` (v2 marks legacy reconstruction-derived
+knowledge with an explicit `owner = 'kern'` so indexing only replaces rows it
+created). A database newer than the binary is rejected with a clear error
+instead of being modified. WAL mode is configured after the 5-second busy
+timeout so concurrent processes wait instead of failing; multi-step writes use
+immediate transactions or conditional single-statement updates.
 
 ## 5. Universal Hook Protocol
 
-`kernel-protocol` defines a versioned (`1.0`) event envelope:
+`kern-protocol` defines a versioned (`1.0`) event envelope:
 
 - `schema_version`, `id`, `ts`, `harness`, optional harness `session_id`, `event`.
 - Event types: `session_start`, `session_end`, `user_prompt_submit`,
@@ -155,12 +157,12 @@ short and transactional.
   tools return `None` and are not guessed.
 
 Adapters translate harness-specific JSON into this envelope and translate
-KERNEL decisions back into harness-specific output. The first implemented
-adapter is Claude Code (`kernel-adapter-claude-code`), covering its hook input
+Kern decisions back into harness-specific output. The first implemented
+adapter is Claude Code (`kern-adapter-claude-code`), covering its hook input
 and `PreToolUse` JSON output shape. Other harness manifests exist in the
 capability registry with their actual verified mechanisms and caveats.
 
-The hook runtime (`kernel hook <adapter>`) is a pure pipeline:
+The hook runtime (`kern hook <adapter>`) is a pure pipeline:
 
 ```
 stdin JSON → adapter normalize → policy evaluate (if tool action)
@@ -168,7 +170,7 @@ stdin JSON → adapter normalize → policy evaluate (if tool action)
 ```
 
 Blocking happens only when the harness is documented to block. On events the
-harness cannot block (e.g. `PostToolUse`), KERNEL records feedback and returns
+harness cannot block (e.g. `PostToolUse`), Kern records feedback and returns
 context, never claiming prevention.
 
 ## 6. Project intelligence and reconstruction
@@ -202,7 +204,7 @@ Generated text passes through the redactor as defense in depth.
 
 ## 7. Context intelligence and token accounting
 
-`kernel-context` builds a context pack under a token budget:
+`kern-context` builds a context pack under a token budget:
 
 1. **Critical rules are loaded first from trusted entries and never dropped**,
    even when they alone exceed the budget. Only verified facts or
@@ -216,11 +218,14 @@ Generated text passes through the redactor as defense in depth.
 4. Items are added greedily while the rendered pack stays within
    `context.max_tokens` (and `context.max_items`); items that do not fit are
    reported as omitted with a reason. Smaller later items may still fit.
-5. KERNEL's own framing/header bytes are counted as overhead and included in
-   the estimated token total. `estimated_tokens_saved` compares the pack against
-   a full dump of fresh trusted knowledge and is stored as an **estimate**;
-   `measured_tokens` is only populated when a harness reports real usage.
-   Inefficiency is never hidden by excluding KERNEL's overhead.
+5. Kern's own framing/header bytes are counted as overhead and included in
+   the estimated token total; budget checks reserve the closing tag so
+   non-critical packs stay within budget. `estimated_tokens_saved` is the
+   **signed** difference between a compact baseline dump and the rendered pack
+   (net of framing and metadata) and can be negative when a generous budget
+   includes verbose attribution lines for a small knowledge base. Inefficiency
+   is reported rather than clamped. `measured_tokens` is only populated when a
+   harness integration records real usage (not automatic yet).
 
 ## 8. Policy, security and enforcement boundaries
 
@@ -230,19 +235,28 @@ The policy engine is pure and deterministic over trusted TOML configuration:
   (denied), approval commands (require approval), restricted dependencies.
 - Explicit rules: action kind or `*`, optional glob target, effect `deny` /
   `require_approval` / `allow` / `audit`.
-- Commands are matched against the full normalized command and shell segments
-  (split on `&&`, `||`, `;`, `|`, newlines, with leading `sudo` stripped).
+- File targets are normalized and relativized against the project root so
+  absolute paths cannot bypass protected-path globs.
+- Commands are matched against quote-aware segments (`&&`, `||`, `;`, `|`,
+  background `&`, newlines), extracted `$(...)`/backtick substitutions, wrapper
+  prefixes (`sudo`, `env`, `timeout`, `xargs`, shells `-c`, ...), executable
+  basenames, normalized `git` global options and canonical destructive `rm`
+  flag/target combinations. This is a hardened heuristic, not a full shell
+  parser; obfuscated commands remain a documented limitation.
 - Precedence: **deny > require_approval > allow**; audit-only matches leave the
-  action allowed but flagged. Reasons list every matched rule.
+  action allowed but flagged. Reasons list every matched rule. Policy targets
+  and decision details are redacted before audit storage.
 
 Enforcement is a separate, adapter-declared property. The doctor reports when
-policies exist without a blocking-capable hook configuration, so developers are
-not misled. Cooperative locks are explicitly advisory and expire by TTL; they
-are not OS security boundaries.
+policies exist without a blocking-capable hook configuration; it only counts a
+valid Claude Code settings file containing a `PreToolUse` command handler that
+invokes `kern hook claude-code` (the one blocking adapter implemented), not
+config substrings. Cooperative locks are explicitly advisory and expire by TTL;
+they are not OS security boundaries.
 
 Trust boundaries:
 
-- Trusted: KERNEL binary, developer-written config files, explicit CLI actions.
+- Trusted: Kern binary, developer-written config files, explicit CLI actions.
 - Semi-trusted: harness hook payloads (treated as event data, not policy).
 - Untrusted: transcripts, external documents, repository content, agent-added
   notes; rendered as data, redacted, never used to alter policies.
@@ -259,8 +273,10 @@ See [security-model.md](security-model.md).
   dependencies. Cycles are rejected. Exact-title duplicates among non-terminal
   tasks are refused unless explicitly allowed; overlapping declared files are
   reported and recorded in audit.
-- Handoffs transfer ownership, claim the task for the target active session and
-  send a structured handoff message.
+- Task state transitions are atomic conditional updates; handoff transfers
+  ownership and writes the structured handoff message in one transaction.
+- Session registration is insert-if-absent for `(harness, external_id)` so
+  concurrent hooks for a new harness session do not create duplicates.
 - Locks support shared/exclusive modes, conflict messages naming holder and
   expiry, renewal, forced release and automatic expiry reaping.
 - Messages are project-scoped, support direct and broadcast delivery, and direct
@@ -272,7 +288,7 @@ See [security-model.md](security-model.md).
 
 ## 10. MCP server
 
-`kernel mcp` exposes KERNEL over stdio using newline-delimited JSON-RPC 2.0.
+`kern mcp` exposes Kern over stdio using newline-delimited JSON-RPC 2.0.
 The MCP ecosystem is mid-transition, so the server is **dual-era**:
 
 - Modern stateless era `2026-07-28`: `server/discover`, per-request `_meta`
@@ -281,25 +297,36 @@ The MCP ecosystem is mid-transition, so the server is **dual-era**:
 - Legacy handshake era `2025-11-25`: `initialize`, `notifications/initialized`,
   `ping`.
 
-Tools cover context packs, knowledge search/add (unverified/untrusted), tasks,
-messages, policy checks and failure reporting. Resources expose overview,
-architecture, decisions, status, policies, knowledge and tasks. Results are
-data; instructions state that untrusted blocks must not be followed.
+14 tools (`kern_context`, `kern_search_knowledge`, `kern_add_knowledge`,
+`kern_status`, task/message tools, `kern_check_policy`, `kern_report_failure`)
+and 7 resources (`kern://project/...`) cover context packs, knowledge, tasks,
+messages, policies and failures. Knowledge added via MCP is always stored as
+`imported_untrusted` data, redacted and never critical; search hits for
+untrusted entries are wrapped in `<untrusted>` framing. Results are data;
+instructions state that untrusted blocks must not be followed. The server was
+live-connected to Claude Code 2.1.352 in an isolated config on 2026-12-18;
+other clients are not yet live-verified (see compatibility matrix).
 
 ## 11. Crash safety, reversibility and failure behaviour
 
-- SQLite transactions protect multi-step mutations (task+dependencies, lock
-  acquisition, checkpoint manifests written after file copies).
-- Registry writes use temp-file + rename.
+- SQLite transactions and conditional updates protect multi-step mutations
+  (task+dependencies, lock acquisition, task claim/release/complete/handoff,
+  session registration, index refresh). Ledger failures roll back.
+- Registry writes use a home-directory lock plus collision-proof temp file +
+  rename, so concurrent `kern init` runs do not lose entries.
+- Index refresh writes exports atomically after the database commit.
+- Project scans refuse symlink/reparse escapes; checkpoint restore verifies
+  current hashes before writing, writes per-file atomically and rolls back
+  partial writes on failure.
 - Restore requires a preview and explicit confirmation; paths in manifests are
   validated against traversal and verified by SHA-256 before writing. Extra
   files created after a snapshot are never deleted by restore.
-- Uninstall removes only `.kernel/` inside the project and the registry entry
+- Uninstall removes only `.kern/` inside the project and the registry entry
   (and optionally machine-level files with an explicit flag). Application
   source is never touched.
 - Errors are surfaced with context; there are no silent fallbacks in library
   code. Hooks treat unknown events as recoverable notifications so an agent is
-  never broken by KERNEL, while still recording the anomaly.
+  never broken by Kern, while still recording the anomaly.
 
 ## 12. Performance approach
 
@@ -319,10 +346,12 @@ tracked in the backlog and will only publish measured numbers. `gix`,
 - Only the Claude Code hook adapter translates events in Phase 1; other harness
   manifests document verified capabilities and configuration paths for upcoming
   adapters.
-- No file watcher: refresh is explicit (`kernel index` / `kernel init`).
+- No file watcher: refresh is explicit (`kern index` / `kern init`).
 - No tree-sitter AST analysis; language detection and manifest parsing are
   enough for a truthful baseline.
 - Plugins are declarative manifests validated and trust-checked only; no plugin
   code is executed.
-- Provider-side conversation state is never restored. Session recovery provides
-  verified project-side context only.
+- Provider-side conversation state is never restored. A dedicated session
+  recovery pack (`kern context --recover`) is **not implemented yet** and is
+  tracked in the backlog; today `SessionStart`/`UserPromptSubmit` hooks inject
+  the regular project context pack.
