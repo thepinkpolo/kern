@@ -7,10 +7,6 @@ use std::str::FromStr;
 use crate::error::{KernelError, Result};
 use crate::provenance::{KnowledgeKind, Provenance};
 
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
 /// A single piece of persistent project knowledge.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct KnowledgeEntry {

@@ -44,22 +44,13 @@ impl Default for RedactionConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct PluginsConfig {
     /// Plugins are disabled by default; nothing is loaded or executed unless
     /// explicitly trusted by the developer.
     pub enabled: bool,
     pub trusted: Vec<String>,
-}
-
-impl Default for PluginsConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            trusted: Vec::new(),
-        }
-    }
 }
 
 impl GlobalConfig {
@@ -139,21 +130,12 @@ impl Default for ProjectConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ProjectSection {
     /// Display name. When empty, the project directory name is used.
     pub name: String,
     pub description: String,
-}
-
-impl Default for ProjectSection {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            description: String::new(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
