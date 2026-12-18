@@ -34,19 +34,19 @@ jobs:
       - name: Test
         run: cargo test --workspace --all-targets
       - name: Build release binary
-        run: cargo build --release -p kernel-cli
-      - name: Smoke install script (POSIX)
+        run: cargo build --release -p kern-cli
+      - name: Smoke install script from source (POSIX)
         if: runner.os != 'Windows'
         run: |
           sh -n scripts/install.sh
-          sh scripts/install.sh --no-build --prefix "$RUNNER_TEMP/bin"
-          "$RUNNER_TEMP/bin/kernel" --version
-      - name: Smoke install script (Windows)
+          sh scripts/install.sh --from-source --no-build --prefix "$RUNNER_TEMP/bin"
+          "$RUNNER_TEMP/bin/kern" --version
+      - name: Smoke install script from source (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          ./scripts/install.ps1 -NoBuild -InstallDir "$env:RUNNER_TEMP\bin"
-          & "$env:RUNNER_TEMP\bin\kernel.exe" --version
+          ./scripts/install.ps1 -FromSource -NoBuild -InstallDir "$env:RUNNER_TEMP\bin"
+          & "$env:RUNNER_TEMP\bin\kern.exe" --version
 
   docs:
     name: docs build
