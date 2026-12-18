@@ -1,0 +1,14 @@
+/target/
+**/*.rs.bk
+*.pdb
+.DS_Store
+Thumbs.db
+
+# Local KERNEL runtime data (never commit project databases or operational logs)
+.kernel/state/
+.kernel/checkpoints/
+.kernel/.gitignore
+node_modules/
+docs/.vitepress/cache/
+docs/.vitepress/dist/
+*.log
