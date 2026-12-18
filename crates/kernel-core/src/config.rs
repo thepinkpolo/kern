@@ -1,0 +1,496 @@
+//! Layered configuration: machine-level global config and per-project config.
+
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::Path;
+
+use crate::error::{KernelError, Result};
+use crate::paths::{KernelPaths, ProjectPaths};
+use crate::{DEFAULT_CONTEXT_TOKENS, KERNEL_DIR};
+
+/// Machine-level configuration stored in `~/.kernel/config.toml`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct GlobalConfig {
+    pub version: u32,
+    pub redaction: RedactionConfig,
+    pub plugins: PluginsConfig,
+}
+
+impl Default for GlobalConfig {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            redaction: RedactionConfig::default(),
+            plugins: PluginsConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RedactionConfig {
+    /// Redact detected secrets from stored/exported content. Defaults to on.
+    pub enabled: bool,
+    pub extra_patterns: Vec<String>,
+}
+
+impl Default for RedactionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            extra_patterns: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PluginsConfig {
+    /// Plugins are disabled by default; nothing is loaded or executed unless
+    /// explicitly trusted by the developer.
+    pub enabled: bool,
+    pub trusted: Vec<String>,
+}
+
+impl Default for PluginsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            trusted: Vec::new(),
+        }
+    }
+}
+
+impl GlobalConfig {
+    pub fn load(path: &Path) -> Result<Self> {
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let text = fs::read_to_string(path)?;
+        let config: GlobalConfig = toml::from_str(&text)?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    pub fn load_or_create(paths: &KernelPaths) -> Result<Self> {
+        let path = paths.global_config();
+        if path.exists() {
+            Self::load(&path)
+        } else {
+            let config = Self::default();
+            paths.ensure_home()?;
+            config.save(&path)?;
+            Ok(config)
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let text = toml::to_string_pretty(self)?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, text)?;
+        Ok(())
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        for pattern in &self.redaction.extra_patterns {
+            regex::Regex::new(pattern).map_err(|err| {
+                KernelError::Config(format!(
+                    "invalid redaction pattern `{pattern}`: {err}"
+                ))
+            })?;
+        }
+        Ok(())
+    }
+}
+
+/// Project configuration stored in `<project>/.kernel/config.toml`.
+///
+/// This file is safe to share: it contains no secrets, transcripts or
+/// operational data. It is parsed as trusted configuration because only the
+/// developer writes it; imported content can never modify it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ProjectConfig {
+    pub project: ProjectSection,
+    pub context: ContextSection,
+    pub indexing: IndexingSection,
+    pub policy: PolicySection,
+    pub retention: RetentionSection,
+    pub coordination: CoordinationSection,
+    /// Adapter-specific settings. Values are opaque to core and interpreted by
+    /// the matching adapter after capability checks.
+    pub integrations: toml::Table,
+}
+
+impl Default for ProjectConfig {
+    fn default() -> Self {
+        Self {
+            project: ProjectSection::default(),
+            context: ContextSection::default(),
+            indexing: IndexingSection::default(),
+            policy: PolicySection::default(),
+            retention: RetentionSection::default(),
+            coordination: CoordinationSection::default(),
+            integrations: toml::Table::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ProjectSection {
+    /// Display name. When empty, the project directory name is used.
+    pub name: String,
+    pub description: String,
+}
+
+impl Default for ProjectSection {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            description: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ContextSection {
+    /// Maximum estimated tokens for a generated context pack.
+    pub max_tokens: usize,
+    /// Maximum number of knowledge entries in a context pack.
+    pub max_items: usize,
+    /// Entries observed longer ago than this are flagged as stale in context.
+    pub freshness_days: u32,
+}
+
+impl Default for ContextSection {
+    fn default() -> Self {
+        Self {
+            max_tokens: DEFAULT_CONTEXT_TOKENS,
+            max_items: 40,
+            freshness_days: 90,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct IndexingSection {
+    /// Additional glob patterns excluded from indexing (in addition to
+    /// built-in ignores and `.gitignore`-style defaults).
+    pub exclude: Vec<String>,
+    pub max_file_bytes: u64,
+    pub follow_symlinks: bool,
+}
+
+impl Default for IndexingSection {
+    fn default() -> Self {
+        Self {
+            exclude: Vec::new(),
+            max_file_bytes: 512 * 1024,
+            follow_symlinks: false,
+        }
+    }
+}
+
+/// A single deterministic policy rule.
+///
+/// Evaluation order is documented in `kernel-policy`: explicit deny wins over
+/// require_approval, which wins over allow, which wins over the default.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PolicyRule {
+    pub id: String,
+    pub description: String,
+    /// Action kind: `file_write`, `file_delete`, `command`, `dependency_add`,
+    /// `deploy`, `network`, or `*`.
+    pub action: String,
+    /// Optional glob or regex `target` matched against the action target.
+    pub target: String,
+    /// `deny`, `require_approval`, `allow`, or `audit`.
+    pub effect: String,
+}
+
+impl PolicyRule {
+    pub fn new(
+        id: impl Into<String>,
+        description: impl Into<String>,
+        action: impl Into<String>,
+        target: impl Into<String>,
+        effect: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            description: description.into(),
+            action: action.into(),
+            target: target.into(),
+            effect: effect.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PolicySection {
+    /// Glob patterns for paths agents must never modify or delete.
+    pub protected_paths: Vec<String>,
+    /// Glob patterns for commands that are denied.
+    pub restricted_commands: Vec<String>,
+    /// Glob patterns for commands that require explicit human approval.
+    pub approval_commands: Vec<String>,
+    /// Package names/patterns that must not be added as dependencies.
+    pub restricted_dependencies: Vec<String>,
+    /// Additional structured rules.
+    pub rules: Vec<PolicyRule>,
+}
+
+impl Default for PolicySection {
+    fn default() -> Self {
+        Self {
+            protected_paths: vec![
+                ".env".into(),
+                ".env.*".into(),
+                "**/.env".into(),
+                "**/.env.*".into(),
+                "**/*.pem".into(),
+                "**/*.key".into(),
+                ".git/**".into(),
+                ".kernel/state/**".into(),
+            ],
+            restricted_commands: vec![
+                "rm -rf /".into(),
+                "rm -rf /*".into(),
+                "rm -rf ~".into(),
+                "mkfs*".into(),
+                "dd if=* of=/dev/*".into(),
+                "shutdown*".into(),
+                "reboot*".into(),
+                "git push --force*".into(),
+                "git push -f*".into(),
+            ],
+            approval_commands: vec![
+                "git push*".into(),
+                "deploy*".into(),
+                "npm publish*".into(),
+                "cargo publish*".into(),
+            ],
+            restricted_dependencies: Vec::new(),
+            rules: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RetentionSection {
+    pub audit_days: u32,
+    pub usage_days: u32,
+    pub ended_sessions_days: u32,
+}
+
+impl Default for RetentionSection {
+    fn default() -> Self {
+        Self {
+            audit_days: 90,
+            usage_days: 180,
+            ended_sessions_days: 30,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct CoordinationSection {
+    /// Default time-to-live for cooperative locks.
+    pub lock_ttl_seconds: u64,
+    /// Sessions that have not sent a heartbeat for this long are reported stale.
+    pub session_stale_seconds: u64,
+}
+
+impl Default for CoordinationSection {
+    fn default() -> Self {
+        Self {
+            lock_ttl_seconds: 1800,
+            session_stale_seconds: 300,
+        }
+    }
+}
+
+impl ProjectConfig {
+    pub fn load(path: &Path) -> Result<Self> {
+        let text = fs::read_to_string(path).map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                KernelError::Config(format!("missing config file {}", path.display()))
+            } else {
+                KernelError::Io(err)
+            }
+        })?;
+        let config: ProjectConfig = toml::from_str(&text)?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    pub fn load_from_project(project: &ProjectPaths) -> Result<Self> {
+        Self::load(&project.config)
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let text = toml::to_string_pretty(self)?;
+        fs::write(path, text)?;
+        Ok(())
+    }
+
+    /// Validate every pattern and rule so misconfiguration fails loudly
+    /// instead of silently disabling enforcement.
+    pub fn validate(&self) -> Result<()> {
+        if self.context.max_tokens < 64 {
+            return Err(KernelError::Config(
+                "context.max_tokens must be at least 64".into(),
+            ));
+        }
+        if self.context.max_items == 0 {
+            return Err(KernelError::Config(
+                "context.max_items must be greater than 0".into(),
+            ));
+        }
+        for pattern in self
+            .policy
+            .protected_paths
+            .iter()
+            .chain(self.policy.restricted_commands.iter())
+            .chain(self.policy.approval_commands.iter())
+            .chain(self.policy.restricted_dependencies.iter())
+            .chain(self.indexing.exclude.iter())
+        {
+            globset::Glob::new(pattern).map_err(|err| {
+                KernelError::Config(format!("invalid glob pattern `{pattern}`: {err}"))
+            })?;
+        }
+        let mut seen_ids = std::collections::BTreeSet::new();
+        for rule in &self.policy.rules {
+            if rule.id.trim().is_empty() {
+                return Err(KernelError::Config(
+                    "policy rule id must not be empty".into(),
+                ));
+            }
+            if !seen_ids.insert(rule.id.as_str()) {
+                return Err(KernelError::Config(format!(
+                    "duplicate policy rule id `{}`",
+                    rule.id
+                )));
+            }
+            let effect = rule.effect.to_ascii_lowercase();
+            if !matches!(
+                effect.as_str(),
+                "deny" | "require_approval" | "allow" | "audit"
+            ) {
+                return Err(KernelError::Config(format!(
+                    "policy rule `{}` has invalid effect `{}`",
+                    rule.id, rule.effect
+                )));
+            }
+            if rule.action != "*" {
+                crate::action::parse_action_kind(&rule.action)?;
+            }
+            if !rule.target.is_empty() {
+                // Targets may be globs or regexes; both must compile.
+                globset::Glob::new(&rule.target).map_err(|err| {
+                    KernelError::Config(format!(
+                        "policy rule `{}` has invalid target `{}`: {err}",
+                        rule.id, rule.target
+                    ))
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Effective project name (falls back to the directory name).
+    pub fn effective_name(&self, project_root: &Path) -> String {
+        if !self.project.name.trim().is_empty() {
+            return self.project.name.trim().to_string();
+        }
+        project_root
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| "project".to_string())
+    }
+}
+
+/// Write the project-local `.kernel/.gitignore` that keeps operational data
+/// (database, audit logs, checkpoints) out of version control by default.
+pub fn write_kernel_gitignore(project: &ProjectPaths) -> Result<()> {
+    let contents = "\
+# Generated by KERNEL. Operational data stays private by default.\n\
+state/\n\
+checkpoints/\n\
+*.db\n\
+*.db-*\n\
+*.sqlite\n\
+*.sqlite-*\n\
+*.log\n\
+*.tmp\n\
+";
+    let path = project.kernel_dir.join(".gitignore");
+    fs::write(path, contents)?;
+    Ok(())
+}
+
+/// Marker comment placed at the top of generated config files.
+pub const CONFIG_HEADER: &str = "\
+# KERNEL project configuration (safe to commit).\n\
+# Operational data lives under .kernel/state/ and is ignored by .kernel/.gitignore.\n";
+
+/// Load project configuration from a discovered project, failing with a clear
+/// message when the project is not initialized.
+pub fn load_project_config(project: &ProjectPaths) -> Result<ProjectConfig> {
+    if !project.config.exists() {
+        return Err(KernelError::NotInitialized(project.root.clone()));
+    }
+    ProjectConfig::load(&project.config)
+}
+
+/// Helper used by CLI output.
+pub fn kernel_dir_name() -> &'static str {
+    KERNEL_DIR
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_is_valid() {
+        ProjectConfig::default().validate().unwrap();
+    }
+
+    #[test]
+    fn invalid_glob_is_rejected() {
+        let mut config = ProjectConfig::default();
+        config.policy.protected_paths.push("[".into());
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn duplicate_rule_ids_are_rejected() {
+        let mut config = ProjectConfig::default();
+        config.policy.rules.push(PolicyRule::new(
+            "r1", "d", "command", "sudo *", "deny",
+        ));
+        config.policy.rules.push(PolicyRule::new(
+            "r1", "d", "command", "ssh *", "deny",
+        ));
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn config_round_trips_through_toml() {
+        let config = ProjectConfig::default();
+        let text = toml::to_string_pretty(&config).unwrap();
+        let parsed: ProjectConfig = toml::from_str(&text).unwrap();
+        assert_eq!(config, parsed);
+    }
+}
