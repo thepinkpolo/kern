@@ -1,0 +1,72 @@
+---
+source: crates/adapters/kernel-adapter-claude-code/src/lib.rs
+expression: events
+---
+[
+  {
+    "type": "session_start",
+    "source": "startup",
+    "cwd": "D:/work/proj",
+    "transcript_path": "C:/Users/dev/.claude/projects/D--work-proj/sess-42.jsonl",
+    "model": "claude-sonnet-4-5"
+  },
+  {
+    "type": "session_end",
+    "reason": "exit"
+  },
+  {
+    "type": "user_prompt_submit",
+    "prompt": "fix the failing test"
+  },
+  {
+    "type": "pre_tool_use",
+    "tool": "Bash",
+    "input": {
+      "command": "cargo test"
+    },
+    "tool_use_id": "toolu_01ABC"
+  },
+  {
+    "type": "post_tool_use",
+    "tool": "Bash",
+    "input": {
+      "command": "cargo test"
+    },
+    "tool_use_id": "toolu_01ABC",
+    "output": {
+      "stderr": "",
+      "stdout": "ok"
+    },
+    "failed": false
+  },
+  {
+    "type": "post_tool_use",
+    "tool": "Bash",
+    "input": {
+      "command": "cargo test"
+    },
+    "tool_use_id": "toolu_01ABC",
+    "output": "command failed with exit code 1",
+    "failed": true
+  },
+  {
+    "type": "pre_compact",
+    "trigger": "auto"
+  },
+  {
+    "type": "stop",
+    "reason": "end_turn"
+  },
+  {
+    "type": "notification",
+    "message": "subagent Explore"
+  },
+  {
+    "type": "notification",
+    "message": "subagent general-purpose"
+  },
+  {
+    "type": "notification",
+    "message": "build finished"
+  }
+]

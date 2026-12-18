@@ -1,0 +1,68 @@
+---
+source: crates/kernel-protocol/src/event.rs
+expression: all_event_kinds()
+---
+[
+  {
+    "type": "session_start",
+    "source": "startup",
+    "cwd": "D:/work/proj",
+    "transcript_path": "~/.claude/projects/p/s.jsonl",
+    "model": "claude-sonnet-4-5"
+  },
+  {
+    "type": "session_end",
+    "reason": "exit"
+  },
+  {
+    "type": "user_prompt_submit",
+    "prompt": "fix the failing test"
+  },
+  {
+    "type": "pre_tool_use",
+    "tool": "Bash",
+    "input": {
+      "command": "cargo test"
+    },
+    "tool_use_id": "toolu_01"
+  },
+  {
+    "type": "post_tool_use",
+    "tool": "Bash",
+    "input": {
+      "command": "cargo test"
+    },
+    "tool_use_id": "toolu_01",
+    "output": {
+      "stdout": "ok"
+    },
+    "failed": false
+  },
+  {
+    "type": "pre_compact",
+    "trigger": "auto"
+  },
+  {
+    "type": "stop",
+    "reason": null
+  },
+  {
+    "type": "notification",
+    "message": "build finished"
+  },
+  {
+    "type": "error",
+    "message": "boom",
+    "recoverable": true
+  },
+  {
+    "type": "task_update",
+    "task_id": "task_01",
+    "status": "in_progress",
+    "note": "started"
+  },
+  {
+    "type": "file_changed",
+    "path": "src/lib.rs"
+  }
+]

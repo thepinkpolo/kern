@@ -1,0 +1,19 @@
+---
+source: crates/kernel-protocol/src/event.rs
+expression: fixed_envelope()
+---
+{
+  "schema_version": "1.0",
+  "id": "evt_0123456789ab",
+  "ts": "2026-12-18T00:00:00Z",
+  "harness": "claude-code",
+  "session_id": "sess-123",
+  "event": {
+    "type": "pre_tool_use",
+    "tool": "Bash",
+    "input": {
+      "command": "cargo test"
+    },
+    "tool_use_id": "toolu_01"
+  }
+}

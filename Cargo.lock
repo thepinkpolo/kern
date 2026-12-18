@@ -463,6 +463,7 @@ dependencies = [
 name = "kernel-adapter-claude-code"
 version = "0.1.0"
 dependencies = [
+ "insta",
  "kernel-core",
  "kernel-protocol",
  "serde",
@@ -521,6 +522,7 @@ version = "0.1.0"
 dependencies = [
  "kernel-core",
  "kernel-storage",
+ "serde",
  "serde_json",
  "tempfile",
 ]
