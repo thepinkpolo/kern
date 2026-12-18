@@ -41,6 +41,28 @@ jobs:
           sh -n scripts/install.sh
           sh scripts/install.sh --from-source --no-build --prefix "$RUNNER_TEMP/bin"
           "$RUNNER_TEMP/bin/kern" --version
+      - name: Smoke prebuilt installer from local mirror (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          TARGET="$(rustc -vV | sed -n 's/^host: //p')"
+          cargo build --release --locked -p kern-cli --target "$TARGET"
+          sh scripts/package-release.sh "$TARGET" dist
+          python3 -m http.server 8765 --directory dist >/dev/null 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+          sleep 1
+          sh scripts/install.sh --base-url http://127.0.0.1:8765 --prefix "$RUNNER_TEMP/prebuilt-bin"
+          "$RUNNER_TEMP/prebuilt-bin/kern" --version
+          # Tampered checksum must abort without installing.
+          cp dist/kern-"$TARGET".tar.gz.sha256 dist/checksum.bak
+          printf '%064d  kern-%s.tar.gz\n' 0 "$TARGET" > dist/kern-"$TARGET".tar.gz.sha256
+          if sh scripts/install.sh --base-url http://127.0.0.1:8765 --prefix "$RUNNER_TEMP/tampered-bin"; then
+            echo "tampered checksum was not rejected" >&2
+            exit 1
+          fi
+          test ! -e "$RUNNER_TEMP/tampered-bin/kern"
+          mv dist/checksum.bak dist/kern-"$TARGET".tar.gz.sha256
       - name: Smoke install script from source (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
