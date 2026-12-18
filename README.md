@@ -188,9 +188,13 @@ details: [docs/architecture.md](docs/architecture.md).
   simulations and deterministic checks only — no real model/API requests, no
   credit/subscription consumption, no automatic model sessions. Live
   model-session checks are pending and performed only by the maintainer; see
-  [docs/testing-policy.md](docs/testing-policy.md). Next priorities in the
-  backlog: independent module toggles + coexistence with existing systems, and
-  harness integration reliability hardening.
+  [docs/testing-policy.md](docs/testing-policy.md).
+- **Product direction:** Kern stays one integrated product (no internal module
+  toggle matrix). Priorities are automation, reliability, harness compatibility
+  and seamless coexistence with existing systems: install/configure once, then
+  normal development should work without recurring manual `kern` commands.
+  See the product principles and next priorities in
+  [docs/backlog.md](docs/backlog.md).
 
 Documentation: **[Getting started](docs/guide/getting-started.md)** ·
 **[CLI reference](docs/guide/cli.md)** · **[MCP](docs/guide/mcp.md)** ·

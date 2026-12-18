@@ -13,44 +13,84 @@
 > checks are explicitly *pending* and performed only by the maintainer during
 > normal use. See [testing-policy.md](testing-policy.md).
 
-## Next priorities (requested 2026-12-18)
+## Product principles (recorded 2026-12-18)
 
-### 1. Independent module enable/disable and coexistence with existing systems — P0
+1. **One integrated product.** Kern stays a single coherent product; its
+   features are not split into independently toggled sub-products. Do not add
+   internal module enable/disable matrices, capability-profile combinatorics or
+   decomposition that makes features feel disconnected.
+2. **Coexistence through low-complexity integration.** Play well with existing
+   memory, hook and coordination systems by detecting, preserving and
+   namespacing safely — not by creating configuration complexity or rewriting
+   other systems' data.
+3. **One-time setup, then automatic operation.** After installing and
+   configuring Kern once, developers should not have to keep running manual
+   `kern` commands during normal development. Kern should work as invisibly as
+   possible inside the normal harness/dev flow; manual CLI remains for explicit
+   control, auditing and troubleshooting, not as the everyday path.
+4. **Priority order:** automation, reliability, harness compatibility and
+   seamless coexistence with existing systems. When trade-offs appear:
+   invisible reliable automation > manual CLI rituals; integrated behavior >
+   optional module matrices; proven compatibility > speculative flexibility.
+5. **Honest, non-destructive engineering.** No fabricated capabilities or
+   results, no overwriting user configs/source, no interference without consent.
+   Simplicity is preferred over unnecessary engineering complexity.
 
-- [ ] P0 **Module capability registry & configuration:** define module ids
-  (`knowledge`, `context`, `hooks`, `policy`, `coordination`, `checkpoint`,
-  `audit`, `usage`, `mcp`, `adapters`) and a versioned config section (e.g.
-  `[modules] enabled/disabled`) with defaults that preserve current behavior.
-- [ ] P0 **Clean disable semantics:** when a module is disabled, its CLI
-  commands return a clear "module disabled" error, its MCP tools/resources are
-  omitted from `tools/list`/`resources/list`, its hooks do not run, and init
-  does not create state it does not need; `kern status` / `kern doctor` report
-  active vs disabled modules and why.
-- [ ] P0 **Per-surface / per-harness gating:** allow enabling modules only for
-  selected surfaces or harnesses (for example policy checks on Claude Code
-  hooks but no coordination tools over MCP; read-only knowledge-only mode;
-  minimal `kern context` profile).
-- [ ] P0 **Profiles/presets:** `minimal`, `knowledge-only`, `claude-code-full`,
-  `coexist-safe` style presets with explicit config validation and
-  documentation; no hidden implicit enablement.
+## Next priorities (updated 2026-12-18)
+
+### 1. Seamless coexistence as one integrated product — P0
+
+> Explicitly rejected: internal module enable/disable registry, module
+> toggle/config matrix and profile presets. Keep Kern one integrated product.
+
 - [ ] P0 **Coexistence detection:** read-only detection of existing memory
   systems, instruction files, MCP servers, hooks and lock/coordination
   conventions (Claude Code/Codex/OpenCode/T3 configs, project files, other
-  `.kern`/memory stores) and report conflicts or overlaps in `kern doctor`.
-- [ ] P0 **Non-colliding namespacing:** configurable MCP server key, tool/resource
-  prefixes and session/lock namespaces so Kern does not collide with existing
-  memory or hook MCP servers; duplicate tool/server names detected before
-  integration writes.
-- [ ] P0 **Coexistence-safe integration:** `kern integrate` preserves and
-  detects existing hooks/MCP entries, never overrides another memory system's
-  data, supports opt-in import/export bridge without writing to third-party
-  stores, and offers a documented read-only coexistence mode.
-- [ ] P1 **Tests:** unit + CLI integration tests with simulated existing
-  memory/hook/MCP configs proving disabled modules are inert, configs are
-  byte-preserved when appropriate, and conflicting configs are reported rather
-  than overwritten. No real harness/model calls.
+  memory stores) and report overlaps/conflicts in `kern doctor`.
+- [ ] P0 **Non-colliding namespacing:** ensure Kern's MCP server key, tool and
+  resource names, session ids and lock resources do not collide with existing
+  memory/hook MCP servers or coordination conventions; detect duplicate
+  tool/server names before integration writes.
+- [ ] P0 **Coexistence-safe integration:** `kern integrate` detects and
+  preserves existing hooks/MCP entries, merges atomically with backups and
+  rollback, never overrides another memory system's data, and supports a
+  read-only conflict report plus opt-in import/export bridge without writing
+  third-party stores.
+- [ ] P0 **Conflict/degraded-mode handling:** when another system already owns a
+  hook, MCP server name or project convention, Kern reports the conflict and
+  degrades gracefully instead of overwriting or fighting it.
+- [ ] P1 **Tests (no real harness/model calls):** local fixture/simulator tests
+  with existing memory/hook/MCP configurations proving configs are preserved
+  byte-for-byte where required, merges are idempotent/reversible and conflicts
+  are reported before any write.
 
-### 2. Harness integration reliability — P0/P1
+### 2. One-time configuration and automatic daily operation — P0
+
+- [ ] P0 **Install/configure once:** a guided one-time setup wires the
+  supported harness integration (hooks/MCP/instruction wiring where supported)
+  so normal work automatically gets relevant context, policy checks, failure
+  feedback and session/task tracking without routine manual `kern` invocations.
+- [ ] P0 **Automatic incremental refresh:** project knowledge/index/exports stay
+  current through automatic triggers (hook events, session lifecycle,
+  lightweight watcher/WAL-safe refresh or scheduled-on-demand refresh) without
+  requiring the user to run `kern index` manually.
+- [ ] P0 **Automatic continuity:** context is injected on session/prompt events
+  via configured hooks where supported; MCP-only harnesses get a clear
+  automatic-use instruction so agents use Kern without user reminders; handoff,
+  failure and audit capture happen from normal events automatically.
+- [ ] P0 **Self-maintaining health:** `kern doctor` detects missing/broken/
+  inactive automation (uninstalled hook, stale config, disabled integration,
+  unresolved binary path) and proposes a safe, previewable one-step repair.
+- [ ] P0 **Invisible by default, explicit when needed:** no mandatory background
+  daemon where avoidable; any background/watcher helper is opt-in or lifecycle-
+  scoped, low-overhead and concurrency-safe. Manual commands remain available
+  for control/debugging but are not the primary workflow.
+- [ ] P1 **Tests:** deterministic integration tests simulate harness sessions,
+  file changes and repair flows locally (no model calls) and assert zero manual
+  `kern` commands are needed after one-time setup for context retrieval,
+  refresh, policy evaluation, failure tracking and audit.
+
+### 3. Harness integration reliability — P0/P1
 
 - [ ] P0 **Harness contract fixture corpus:** collect documented payload
   fixtures for Claude Code/Codex/Gemini/OpenCode/Cursor/Windsurf/Copilot/
