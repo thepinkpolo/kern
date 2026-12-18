@@ -1,4 +1,4 @@
-﻿//! Claude Code hook adapter for the Universal Hook Protocol.
+//! Claude Code hook adapter for the Universal Hook Protocol.
 //!
 //! Translates Claude Code hook payloads (`hook_event_name`, `tool_name`,
 //! `tool_input`, ...) into normalized [`EventKind`] values, and builds hook
@@ -641,9 +641,7 @@ mod tests {
     #[test]
     fn manifest_matches_builtin_registry_entry() {
         let registry = AdapterRegistry::builtin();
-        let builtin = registry
-            .get(HARNESS_ID)
-            .expect("claude-code in registry");
+        let builtin = registry.get(HARNESS_ID).expect("claude-code in registry");
         assert_eq!(manifest(), *builtin);
         assert_eq!(manifest().id, "claude-code");
         assert_eq!(manifest().verification, Verification::DocumentationVerified);
@@ -752,7 +750,12 @@ mod tests {
         assert_eq!(pre_hooks[0]["command"], "kernel hook claude-code");
         assert_eq!(pre_hooks[0]["timeout"], 10);
 
-        for event in ["SessionStart", "UserPromptSubmit", "PostToolUse", "SessionEnd"] {
+        for event in [
+            "SessionStart",
+            "UserPromptSubmit",
+            "PostToolUse",
+            "SessionEnd",
+        ] {
             let entries = hooks[event].as_array().expect("event entries");
             assert_eq!(entries.len(), 1);
             assert!(entries[0].get("matcher").is_none(), "{event} has matcher");

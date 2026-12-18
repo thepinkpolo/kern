@@ -136,13 +136,7 @@ const WRITE_TOOLS: &[&str] = &[
     "apply_patch",
 ];
 
-const DELETE_TOOLS: &[&str] = &[
-    "Delete",
-    "delete_file",
-    "remove_file",
-    "rm",
-    "delete_path",
-];
+const DELETE_TOOLS: &[&str] = &["Delete", "delete_file", "remove_file", "rm", "delete_path"];
 
 const PATH_FIELDS: &[&str] = &["file_path", "path", "target_file", "notebook_path"];
 const PATCH_FIELDS: &[&str] = &["patch", "input", "diff"];
@@ -491,14 +485,22 @@ mod tests {
                 "src/new.rs",
             ),
             ("edit_file", json!({ "path": "src/a.rs" }), "src/a.rs"),
-            ("create_file", json!({ "file_path": "src/b.rs" }), "src/b.rs"),
+            (
+                "create_file",
+                json!({ "file_path": "src/b.rs" }),
+                "src/b.rs",
+            ),
             ("replace_in_file", json!({ "path": "src/c.rs" }), "src/c.rs"),
             (
                 "str_replace_editor",
                 json!({ "path": "src/d.rs" }),
                 "src/d.rs",
             ),
-            ("str_replace", json!({ "file_path": "src/e.rs" }), "src/e.rs"),
+            (
+                "str_replace",
+                json!({ "file_path": "src/e.rs" }),
+                "src/e.rs",
+            ),
         ];
         for (tool, input, expected) in cases {
             assert_eq!(

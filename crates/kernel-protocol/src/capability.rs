@@ -771,11 +771,7 @@ impl AdapterRegistry {
 
     /// Insert a manifest. A manifest with the same `id` is replaced in place.
     pub fn register(&mut self, manifest: AdapterManifest) {
-        if let Some(existing) = self
-            .adapters
-            .iter_mut()
-            .find(|item| item.id == manifest.id)
-        {
+        if let Some(existing) = self.adapters.iter_mut().find(|item| item.id == manifest.id) {
             *existing = manifest;
         } else {
             self.adapters.push(manifest);
@@ -907,9 +903,17 @@ mod tests {
                 "{} has a non-https doc",
                 adapter.id
             );
-            assert!(!adapter.notes.trim().is_empty(), "{} has no notes", adapter.id);
+            assert!(
+                !adapter.notes.trim().is_empty(),
+                "{} has no notes",
+                adapter.id
+            );
             assert_eq!(adapter.checked_on, "2026-12-18");
-            assert!(!adapter.runtime_tested, "{} claims runtime tests", adapter.id);
+            assert!(
+                !adapter.runtime_tested,
+                "{} claims runtime tests",
+                adapter.id
+            );
             assert!(!adapter.mechanisms.is_empty());
         }
     }
@@ -950,7 +954,10 @@ mod tests {
 
         let roo = registry.get("roo-code").unwrap();
         assert!(!roo.mechanisms.contains(&Mechanism::Hooks));
-        assert_eq!(roo.mechanisms, vec![Mechanism::Mcp, Mechanism::Instructions]);
+        assert_eq!(
+            roo.mechanisms,
+            vec![Mechanism::Mcp, Mechanism::Instructions]
+        );
         assert_eq!(roo.capabilities.observe_events, Support::Unknown);
         assert_eq!(roo.capabilities.block_tool_calls, Support::Unsupported);
         assert_eq!(roo.capabilities.modify_tool_input, Support::Unsupported);
