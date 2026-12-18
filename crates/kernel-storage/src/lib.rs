@@ -1,0 +1,210 @@
+//! Authoritative local storage for KERNEL projects.
+//!
+//! One SQLite database per project (`.kernel/state/kernel.db`) in WAL mode,
+//! with FTS5 full-text search over project knowledge. Operational data never
+//! leaves this file unless explicitly exported or queried.
+
+mod audit;
+mod coordination;
+mod failures;
+mod files;
+mod knowledge;
+mod schema;
+mod sessions;
+mod usage;
+
+pub use audit::AuditFilter;
+pub use coordination::TaskFilter;
+pub use failures::{failure_signature, normalize_command, normalize_output};
+pub use knowledge::{KnowledgeCounts, KnowledgeFilter};
+pub use schema::SCHEMA_VERSION;
+
+#[cfg(test)]
+mod test_support {
+    use super::Store;
+
+    /// Fresh in-memory store for storage tests.
+    pub fn mem() -> Store {
+        Store::open_in_memory().expect("open in-memory store")
+    }
+}
+
+use rusqlite::{Connection, OptionalExtension};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use kernel_core::{KernelError, Result};
+
+/// Handle to a project's SQLite database.
+pub struct Store {
+    conn: Connection,
+    path: Option<PathBuf>,
+}
+
+impl std::fmt::Debug for Store {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Store").field("path", &self.path).finish()
+    }
+}
+
+impl Store {
+    /// Open (creating if needed) the database at `path` and run migrations.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(path).map_err(map_sqlite)?;
+        let store = Self {
+            conn,
+            path: Some(path.to_path_buf()),
+        };
+        store.configure()?;
+        store.migrate()?;
+        Ok(store)
+    }
+
+    /// Open a private in-memory database (used in tests and ephemeral runs).
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory().map_err(map_sqlite)?;
+        let store = Self { conn, path: None };
+        store.configure()?;
+        store.migrate()?;
+        Ok(store)
+    }
+
+    /// Database file path, or `None` for in-memory stores.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Whether the FTS5 extension is available in this build.
+    pub fn has_fts5(&self) -> bool {
+        self.conn
+            .prepare("SELECT 1 FROM knowledge_fts LIMIT 1")
+            .is_ok()
+    }
+
+    fn configure(&self) -> Result<()> {
+        // WAL allows concurrent CLI invocations to read while one writes.
+        // In-memory databases stay in `memory` journal mode; that is fine.
+        let _ = self.conn.pragma_update(None, "journal_mode", "WAL");
+        self.conn
+            .pragma_update(None, "synchronous", "NORMAL")
+            .map_err(map_sqlite)?;
+        self.conn
+            .pragma_update(None, "foreign_keys", "ON")
+            .map_err(map_sqlite)?;
+        self.conn
+            .busy_timeout(Duration::from_millis(5000))
+            .map_err(map_sqlite)?;
+        Ok(())
+    }
+
+    fn migrate(&self) -> Result<()> {
+        let version: i64 = self
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(map_sqlite)?;
+        if version > SCHEMA_VERSION {
+            return Err(KernelError::Storage(format!(
+                "database schema version {version} is newer than this binary supports ({SCHEMA_VERSION}); upgrade KERNEL"
+            )));
+        }
+        if version < SCHEMA_VERSION {
+            self.conn
+                .execute_batch(&format!(
+                    "BEGIN IMMEDIATE;\n{}\nPRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;",
+                    schema::SCHEMA_V1
+                ))
+                .map_err(map_sqlite)?;
+        }
+        Ok(())
+    }
+
+    /// Run `PRAGMA integrity_check` and return all reported problems.
+    pub fn integrity_check(&self) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("PRAGMA integrity_check")
+            .map_err(map_sqlite)?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(map_sqlite)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(map_sqlite)?);
+        }
+        Ok(out)
+    }
+
+    /// Read a value from the `meta` key/value table.
+    pub fn get_meta(&self, key: &str) -> Result<Option<String>> {
+        self.conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(map_sqlite)
+    }
+
+    /// Set a value in the `meta` table.
+    pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO meta(key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                rusqlite::params![key, value],
+            )
+            .map_err(map_sqlite)?;
+        Ok(())
+    }
+
+    /// Close the handle explicitly (mostly useful for tests on Windows).
+    pub fn close(self) -> Result<()> {
+        self.conn.close().map_err(|(_, err)| map_sqlite(err))
+    }
+}
+
+pub(crate) fn map_sqlite(err: rusqlite::Error) -> KernelError {
+    KernelError::Storage(err.to_string())
+}
+
+pub(crate) fn parse_enum<T>(value: String, column: &str) -> std::result::Result<T, rusqlite::Error>
+where
+    T: std::str::FromStr<Err = KernelError>,
+{
+    value.parse::<T>().map_err(|err| {
+        rusqlite::Error::FromSqlConversionFailure(
+            0,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("invalid {column} value `{value}`: {err}"),
+            )),
+        )
+    })
+}
+
+pub(crate) fn parse_json(value: String) -> std::result::Result<serde_json::Value, rusqlite::Error> {
+    serde_json::from_str(&value).map_err(|err| {
+        rusqlite::Error::FromSqlConversionFailure(
+            0,
+            rusqlite::types::Type::Text,
+            Box::new(err),
+        )
+    })
+}
+
+pub(crate) fn parse_string_vec(value: String) -> std::result::Result<Vec<String>, rusqlite::Error> {
+    serde_json::from_str(&value).map_err(|err| {
+        rusqlite::Error::FromSqlConversionFailure(
+            0,
+            rusqlite::types::Type::Text,
+            Box::new(err),
+        )
+    })
+}
