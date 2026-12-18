@@ -1,0 +1,44 @@
+name: Harness adapter request / capability correction
+description: Request support for a harness or correct a verified capability claim.
+labels: ["adapter", "compatibility"]
+body:
+  - type: input
+    id: harness
+    attributes:
+      label: Harness name and version
+    validations:
+      required: true
+  - type: input
+    id: docs
+    attributes:
+      label: Official documentation URLs
+      description: Link the official hook/plugin/MCP/instruction docs you verified.
+    validations:
+      required: true
+  - type: dropdown
+    id: mechanisms
+    attributes:
+      label: Verified mechanisms
+      multiple: true
+      options:
+        - Lifecycle hooks (can block tool calls)
+        - Lifecycle hooks (observe only)
+        - Plugin API
+        - MCP client
+        - Instruction/rule files
+        - Session transcripts
+        - None
+  - type: textarea
+    id: details
+    attributes:
+      label: Config paths, event names and payload shape
+      description: Include whether blocking/modification/context injection are supported and any failure semantics.
+    validations:
+      required: true
+  - type: checkboxes
+    id: honesty
+    attributes:
+      label: Verification
+      options:
+        - label: I verified these claims against official documentation (date noted in details).
+          required: true

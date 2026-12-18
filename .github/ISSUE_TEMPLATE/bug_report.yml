@@ -1,0 +1,48 @@
+name: Bug report
+description: Report incorrect behaviour, crashes, or misleading diagnostics.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not include secrets, tokens, private transcripts or proprietary source code.
+        For security vulnerabilities use private reporting (see SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: KERNEL version / commit
+      placeholder: output of `kernel --version` and commit SHA
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: OS and Rust version
+      placeholder: Windows 11 / macOS 15 / Ubuntu 24.04, rustc ...
+    validations:
+      required: true
+  - type: input
+    id: harness
+    attributes:
+      label: Harness involved (if any)
+      placeholder: Claude Code 2.x, Codex 0.x, OpenCode, MCP client, CLI only...
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: Commands or minimal script; use a temporary project if possible.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour / output
+      description: Include `kernel --json doctor` output when relevant (redact paths/secrets).
+    validations:
+      required: true
