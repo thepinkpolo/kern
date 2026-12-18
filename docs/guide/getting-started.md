@@ -97,7 +97,7 @@ kernel policies check file_write ".env"                # exit 20 = denied
 kernel policies check command "cargo test"             # exit 0 = allowed
 
 # Sessions, tasks, handoffs and cooperative locks
-S=$(kernel --json sessions register --harness claude-code --external-id my-session | ... )
+S=$(kernel --json sessions register --harness claude-code --external-id my-session | jq -r .id)
 kernel tasks add "Implement parser" --file src/parser.rs --session "$S"
 kernel tasks list
 kernel locks acquire src/parser.rs --session "$S" --reason "editing"

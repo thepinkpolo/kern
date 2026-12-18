@@ -73,6 +73,9 @@
 - [x] P0 MCP resources exposing overview/architecture/decisions/status/policies.
 - [ ] P1 `kernel knowledge import FILE` for `knowledge.json` with untrusted
       provenance review and dry-run diff.
+- [ ] P2 Optional transcript/session-history import with explicit user
+      permission, stored as `imported_untrusted` data with secret redaction and
+      never used as policy input.
 - [ ] P1 Optional Git history indexing via `gix` (commit summaries, then/why
       provenance, never invented) behind a feature/flag.
 - [ ] P1 Tree-sitter symbol index (functions, types, modules) for source-aware

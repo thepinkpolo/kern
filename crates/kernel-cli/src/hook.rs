@@ -95,6 +95,13 @@ pub fn run_hook(adapter: &str, dir: Option<&Path>) -> Result<i32> {
             return Ok(0);
         }
     };
+    if !project.db.is_file() {
+        eprintln!(
+            "kernel hook: project database is missing at {}; passing through",
+            project.db.display()
+        );
+        return Ok(0);
+    }
     let store = match Store::open(&project.db) {
         Ok(store) => store,
         Err(err) => {
