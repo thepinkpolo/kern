@@ -798,6 +798,67 @@ fn integrate_merges_config_safely_and_is_idempotent() {
 }
 
 #[test]
+fn integrate_reports_kern_name_conflict_and_keeps_existing_config_intact() {
+    let env = TestEnv::new();
+    env.init();
+    fs::write(
+        env.project.join(".mcp.json"),
+        r#"{"mcpServers":{"kern":{"command":"other-mcp","args":["mcp"]},"memory":{"command":"npx","args":["memory"]}}}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(env.project.join(".claude")).unwrap();
+    fs::write(
+        env.project.join(".claude/settings.json"),
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo kern hook claude-code"}]}]}}"#,
+    )
+    .unwrap();
+
+    let applied = env.json(&["--json", "integrate", "claude-code", "--yes"]);
+    assert_eq!(applied["complete"], false);
+    assert_eq!(applied["conflicts"].as_array().unwrap().len(), 1);
+    let mcp: Value =
+        serde_json::from_str(&fs::read_to_string(env.project.join(".mcp.json")).unwrap()).unwrap();
+    assert_eq!(mcp["mcpServers"]["kern"]["command"], "other-mcp");
+    assert_eq!(mcp["mcpServers"]["memory"]["command"], "npx");
+
+    // A command that merely contains the words is not treated as a Kern hook,
+    // and unrelated existing hooks remain preserved.
+    let settings: Value = serde_json::from_str(
+        &fs::read_to_string(env.project.join(".claude/settings.json")).unwrap(),
+    )
+    .unwrap();
+    let session_start = settings["hooks"]["SessionStart"].as_array().unwrap();
+    assert!(session_start
+        .iter()
+        .any(|group| group.to_string().contains("echo kern hook claude-code")));
+    assert!(session_start.iter().any(|group| group
+        .to_string()
+        .contains("\"command\":\"kern hook claude-code\"")));
+
+    let doctor = env.json(&["--json", "doctor"]);
+    let diagnostics = doctor["diagnostics"].as_array().unwrap();
+    assert!(diagnostics.iter().any(|d| d["id"] == "mcp_name_conflict"));
+    assert!(diagnostics
+        .iter()
+        .any(|d| d["id"] == "coexistence_detected"));
+
+    // Resolving the collision allows a later integration run to add the
+    // namespaced Kern server without touching the other memory server.
+    fs::write(
+        env.project.join(".mcp.json"),
+        r#"{"mcpServers":{"memory":{"command":"npx","args":["memory"]}}}"#,
+    )
+    .unwrap();
+    let resolved = env.json(&["--json", "integrate", "claude-code", "--yes"]);
+    assert_eq!(resolved["complete"], true);
+    assert!(resolved["conflicts"].as_array().unwrap().is_empty());
+    let mcp: Value =
+        serde_json::from_str(&fs::read_to_string(env.project.join(".mcp.json")).unwrap()).unwrap();
+    assert_eq!(mcp["mcpServers"]["kern"]["command"], "kern");
+    assert_eq!(mcp["mcpServers"]["memory"]["command"], "npx");
+}
+
+#[test]
 fn integrate_refuses_partial_changes_when_existing_json_is_invalid() {
     let env = TestEnv::new();
     env.init();

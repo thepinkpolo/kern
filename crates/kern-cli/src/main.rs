@@ -2251,14 +2251,15 @@ fn cmd_integrate(json: bool, dir: Option<&Path>, args: IntegrateArgs) -> Result<
         util::unique_suffix()
     ));
     let mut actions: Vec<String> = Vec::new();
+    let mut conflicts: Vec<String> = Vec::new();
     let mut backups: Vec<String> = Vec::new();
 
     // Validate both existing files before writing anything so a malformed
     // or wrong-shaped second file cannot leave a partially merged config.
     let mcp_path = project.root.join(".mcp.json");
     let hooks_path = project.root.join(".claude/settings.json");
-    let mut mcp_json = read_json_object_or_empty(&mcp_path)?;
-    let mut hooks_json = read_json_object_or_empty(&hooks_path)?;
+    let (mut mcp_json, mcp_original) = read_json_object_with_original(&mcp_path)?;
+    let (mut hooks_json, _hooks_original) = read_json_object_with_original(&hooks_path)?;
     if mcp_json
         .get("mcpServers")
         .is_some_and(|value| !value.is_object())
@@ -2287,21 +2288,31 @@ fn cmd_integrate(json: bool, dir: Option<&Path>, args: IntegrateArgs) -> Result<
         }
     }
 
-    // --- .mcp.json ---
+    // Prepare both merged documents in memory before touching disk.
     let mcp_servers = ensure_object(&mut mcp_json, "mcpServers", ".mcp.json")?;
-    if mcp_servers.contains_key("kern") {
-        actions.push(".mcp.json: kept existing mcpServers.kern entry".into());
+    let desired_mcp = &mcp_fragment["mcpServers"]["kern"];
+    let mut mcp_changed = false;
+    if let Some(existing) = mcp_servers.get("kern") {
+        if existing == desired_mcp {
+            actions.push(".mcp.json: kept existing mcpServers.kern entry".into());
+        } else if json_mcp_entry_invokes_kern(existing) {
+            actions.push(
+                ".mcp.json: kept existing mcpServers.kern entry (already invokes kern mcp)".into(),
+            );
+        } else {
+            conflicts.push(
+                ".mcp.json: existing mcpServers.kern does not invoke `kern mcp` and was left unchanged"
+                    .into(),
+            );
+        }
     } else {
-        let entry = mcp_fragment["mcpServers"]["kern"].clone();
-        mcp_servers.insert("kern".into(), entry);
-        backup_file(&mcp_path, &project.root, &backup_dir, &mut backups)?;
-        write_json_pretty(&mcp_path, &mcp_json)?;
+        mcp_servers.insert("kern".into(), desired_mcp.clone());
+        mcp_changed = true;
         actions.push(".mcp.json: added mcpServers.kern".into());
     }
 
-    // --- .claude/settings.json ---
     let hooks_obj = ensure_object(&mut hooks_json, "hooks", ".claude/settings.json")?;
-    let mut changed = false;
+    let mut hooks_changed = false;
     if let Some(fragment_hooks) = hooks_fragment.get("hooks").and_then(Value::as_object) {
         for (event, groups) in fragment_hooks {
             let target = ensure_array(hooks_obj, event, ".claude/settings.json")?;
@@ -2314,7 +2325,7 @@ fn cmd_integrate(json: bool, dir: Option<&Path>, args: IntegrateArgs) -> Result<
                             handler
                                 .get("command")
                                 .and_then(Value::as_str)
-                                .map(|cmd| cmd.contains("hook claude-code"))
+                                .map(kern_adapter_claude_code::command_invokes_kern_hook)
                                 .unwrap_or(false)
                         })
                     })
@@ -2329,20 +2340,33 @@ fn cmd_integrate(json: bool, dir: Option<&Path>, args: IntegrateArgs) -> Result<
             if let Some(groups) = groups.as_array() {
                 for group in groups {
                     target.push(group.clone());
-                    changed = true;
+                    hooks_changed = true;
                     actions.push(format!(".claude/settings.json: added {event} hook"));
                 }
             }
         }
     }
-    if changed {
-        if let Some(parent) = hooks_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        backup_file(&hooks_path, &project.root, &backup_dir, &mut backups)?;
-        write_json_pretty(&hooks_path, &hooks_json)?;
-    }
 
+    // Back up every file that will change, then write with cross-file rollback.
+    if mcp_changed {
+        backup_file(&mcp_path, &project.root, &backup_dir, &mut backups)?;
+    }
+    if hooks_changed {
+        backup_file(&hooks_path, &project.root, &backup_dir, &mut backups)?;
+    }
+    let mut wrote_mcp = false;
+    if mcp_changed {
+        write_json_pretty(&mcp_path, &mcp_json)?;
+        wrote_mcp = true;
+    }
+    if hooks_changed {
+        if let Err(err) = write_json_pretty(&hooks_path, &hooks_json) {
+            if wrote_mcp {
+                let _ = restore_file_bytes(&mcp_path, mcp_original.as_deref());
+            }
+            return Err(err);
+        }
+    }
     let store = util::open_store(&project)?;
     util::audit(
         &store,
@@ -2350,7 +2374,12 @@ fn cmd_integrate(json: bool, dir: Option<&Path>, args: IntegrateArgs) -> Result<
         "integrate.apply",
         Some("claude-code"),
         AuditOutcome::Info,
-        json!({ "actions": actions, "backups": backups }),
+        json!({
+            "actions": actions,
+            "backups": backups,
+            "conflicts": conflicts,
+            "complete": conflicts.is_empty()
+        }),
         None,
     )?;
 
@@ -2358,7 +2387,9 @@ fn cmd_integrate(json: bool, dir: Option<&Path>, args: IntegrateArgs) -> Result<
         util::print_json(&json!({
             "adapter": "claude-code",
             "mode": "apply",
+            "complete": conflicts.is_empty(),
             "actions": actions,
+            "conflicts": conflicts,
             "backups": backups,
             "files": {
                 ".claude/settings.json": hooks_path.to_string_lossy(),
@@ -2369,21 +2400,72 @@ fn cmd_integrate(json: bool, dir: Option<&Path>, args: IntegrateArgs) -> Result<
         for action in &actions {
             println!("{action}");
         }
+        for conflict in &conflicts {
+            println!("Warning: {conflict}");
+        }
         if !backups.is_empty() {
             println!("Backups written under {}", backup_dir.display());
         }
-        println!("Review the files and restart your harness; run `kern doctor` afterwards.");
+        if conflicts.is_empty() {
+            println!("Review the files and restart your harness; run `kern doctor` afterwards.");
+        } else {
+            println!("Resolve the conflict(s) above, then run `kern doctor` and re-run integration if needed.");
+        }
     }
     Ok(0)
 }
 
-fn read_json_object_or_empty(path: &Path) -> Result<Value> {
-    if !path.exists() {
-        return Ok(json!({}));
+fn json_mcp_entry_invokes_kern(entry: &Value) -> bool {
+    let Some(object) = entry.as_object() else {
+        return false;
+    };
+    let Some(command) = object.get("command").and_then(Value::as_str) else {
+        return false;
+    };
+    let exe = command
+        .trim()
+        .trim_matches(|ch| ch == '"' || ch == '\'')
+        .replace('\\', "/");
+    let base = exe.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
+    let base = base.strip_suffix(".exe").unwrap_or(&base);
+    if base != "kern" {
+        return false;
     }
-    let text = fs::read_to_string(path)?;
+    object
+        .get("args")
+        .and_then(Value::as_array)
+        .is_some_and(|args| {
+            args.iter()
+                .filter_map(Value::as_str)
+                .any(|arg| arg == "mcp")
+        })
+}
+
+fn restore_file_bytes(path: &Path, original: Option<&[u8]>) -> Result<()> {
+    match original {
+        Some(bytes) => fs::write(path, bytes)?,
+        None => {
+            if path.exists() {
+                fs::remove_file(path)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read_json_object_with_original(path: &Path) -> Result<(Value, Option<Vec<u8>>)> {
+    if !path.exists() {
+        return Ok((json!({}), None));
+    }
+    let bytes = fs::read(path)?;
+    let text = String::from_utf8(bytes.clone()).map_err(|err| {
+        KernError::Config(format!(
+            "refusing to modify {}: file is not valid UTF-8 ({err})",
+            path.display()
+        ))
+    })?;
     if text.trim().is_empty() {
-        return Ok(json!({}));
+        return Ok((json!({}), Some(bytes)));
     }
     let value: Value = serde_json::from_str(&text).map_err(|err| {
         KernError::Config(format!(
@@ -2397,7 +2479,7 @@ fn read_json_object_or_empty(path: &Path) -> Result<Value> {
             path.display()
         )));
     }
-    Ok(value)
+    Ok((value, Some(bytes)))
 }
 
 fn ensure_object<'a>(

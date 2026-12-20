@@ -137,8 +137,35 @@ pub struct DoctorReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectReport>,
     pub harnesses: Vec<HarnessStatus>,
+    pub coexistence: CoexistenceReport,
     pub diagnostics: Vec<Diagnostic>,
     pub summary: DoctorSummary,
+}
+
+/// Fixed namespaces Kern uses so it can coexist with other memory, hook and
+/// MCP systems without a module-toggle or profile matrix.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CoexistenceReport {
+    pub mcp_server_key: String,
+    pub tool_prefix: String,
+    pub resource_scheme: String,
+    /// Other memory/instruction/hook/MCP systems observed read-only.
+    pub detected_systems: Vec<String>,
+    /// Concrete collisions that require user attention before integration can
+    /// fully apply (for example an unrelated MCP server already named `kern`).
+    pub conflicts: Vec<String>,
+}
+
+impl Default for CoexistenceReport {
+    fn default() -> Self {
+        Self {
+            mcp_server_key: "kern".into(),
+            tool_prefix: "kern_".into(),
+            resource_scheme: "kern://".into(),
+            detected_systems: Vec::new(),
+            conflicts: Vec::new(),
+        }
+    }
 }
 
 impl DoctorReport {
@@ -503,29 +530,6 @@ fn kern_mcp_configured(files: &[PathBuf]) -> bool {
     false
 }
 
-/// Whether a hook command invokes the Kern Claude Code hook binary, e.g.
-/// `kern hook claude-code` or `/path/to/kern.exe hook claude-code`.
-fn command_invokes_kern_hook(command: &str) -> bool {
-    let tokens: Vec<String> = command
-        .split_whitespace()
-        .map(|token| token.trim_matches(|ch| ch == '"' || ch == '\'').to_string())
-        .filter(|token| !token.is_empty())
-        .collect();
-    for index in 1..tokens.len() {
-        if tokens[index] == "hook"
-            && tokens.get(index + 1).map(String::as_str) == Some("claude-code")
-        {
-            let exe = tokens[index - 1].replace('\\', "/");
-            let base = exe.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
-            let base = base.strip_suffix(".exe").unwrap_or(&base);
-            if base == "kern" {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 /// Structured detection: valid Claude Code settings JSON with hook handlers
 /// whose command invokes `kern hook claude-code`, keyed by hook event name.
 /// Passing substrings in unrelated config files does not count as enforcement.
@@ -556,7 +560,7 @@ fn kern_hook_event_map(project_root: &Path) -> BTreeMap<String, String> {
                         continue;
                     }
                     if let Some(command) = handler.get("command").and_then(|c| c.as_str()) {
-                        if command_invokes_kern_hook(command) {
+                        if kern_adapter_claude_code::command_invokes_kern_hook(command) {
                             events
                                 .entry(event.clone())
                                 .or_insert_with(|| format!("{rel}: {command}"));
@@ -567,6 +571,321 @@ fn kern_hook_event_map(project_root: &Path) -> BTreeMap<String, String> {
         }
     }
     events
+}
+
+const PROJECT_INSTRUCTION_FILES: &[&str] = &[
+    "CLAUDE.md",
+    "CLAUDE.local.md",
+    "AGENTS.md",
+    "GEMINI.md",
+    ".cursorrules",
+    ".github/copilot-instructions.md",
+    "opencode.json",
+    "opencode.jsonc",
+];
+
+const PROJECT_MCP_FILES: &[&str] = &[
+    ".mcp.json",
+    ".claude/settings.json",
+    ".claude/settings.local.json",
+    ".cursor/mcp.json",
+    ".cursor/hooks.json",
+    ".codex/config.toml",
+    "opencode.json",
+    ".agents/mcp_config.json",
+    ".devin/mcp_config.json",
+    ".windsurf/mcp_config.json",
+    ".roo/mcp.json",
+    ".cline/data/settings/cline_mcp_settings.json",
+];
+
+const HOME_MCP_FILES: &[&str] = &[
+    ".claude.json",
+    ".codex/config.toml",
+    ".config/opencode/opencode.json",
+    ".cursor/mcp.json",
+    ".gemini/settings.json",
+    ".t3/userdata/settings.json",
+    ".cline/data/settings/cline_mcp_settings.json",
+    ".copilot/mcp-config.json",
+];
+
+const MEMORY_MCP_HINTS: &[&str] = &[
+    "memory",
+    "mem0",
+    "basic-memory",
+    "serena",
+    "graphiti",
+    "chroma",
+    "recall",
+    "knowledge-graph",
+];
+
+fn command_is_kern(command: &str) -> bool {
+    let exe = command
+        .trim()
+        .trim_matches(|ch| ch == '"' || ch == '\'')
+        .replace('\\', "/");
+    let base = exe.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
+    let base = base.strip_suffix(".exe").unwrap_or(&base);
+    base == "kern"
+}
+
+fn json_entry_invokes_kern(entry: &serde_json::Value) -> bool {
+    let Some(object) = entry.as_object() else {
+        return false;
+    };
+    let Some(command) = object.get("command").and_then(serde_json::Value::as_str) else {
+        return false;
+    };
+    if !command_is_kern(command) {
+        return false;
+    }
+    object
+        .get("args")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|args| {
+            args.iter()
+                .filter_map(serde_json::Value::as_str)
+                .any(|arg| arg == "mcp")
+        })
+}
+
+fn toml_entry_invokes_kern(entry: &toml::Value) -> bool {
+    let Some(table) = entry.as_table() else {
+        return false;
+    };
+    let Some(command) = table.get("command").and_then(toml::Value::as_str) else {
+        return false;
+    };
+    if !command_is_kern(command) {
+        return false;
+    }
+    table
+        .get("args")
+        .and_then(toml::Value::as_array)
+        .is_some_and(|args| {
+            args.iter()
+                .filter_map(toml::Value::as_str)
+                .any(|arg| arg == "mcp")
+        })
+}
+
+fn classify_mcp_server(
+    name: &str,
+    invokes_kern: bool,
+    display: &str,
+    report: &mut CoexistenceReport,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    if name == "kern" {
+        if !invokes_kern {
+            let message = format!(
+                "{display}: existing MCP server `kern` does not invoke `kern mcp`; it is treated as a collision and details are hidden"
+            );
+            report.conflicts.push(message.clone());
+            push_diagnostic(
+                diagnostics,
+                "mcp_name_conflict",
+                "coexistence",
+                Severity::Warning,
+                "Existing MCP server uses the `kern` name",
+                message,
+                Some("Rename or remove the existing `kern` server entry manually, or merge the Kern server under a different key. Kern never overwrites it automatically."),
+            );
+        }
+        return;
+    }
+    let lower = name.to_ascii_lowercase();
+    if MEMORY_MCP_HINTS.iter().any(|hint| lower.contains(hint)) {
+        report
+            .detected_systems
+            .push(format!("mcp:{display}#{name}"));
+    }
+}
+
+fn inspect_mcp_json(
+    path: &Path,
+    display: &str,
+    report: &mut CoexistenceReport,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let Ok(metadata) = fs::metadata(path) else {
+        return;
+    };
+    if !metadata.is_file() || metadata.len() > 2 * 1024 * 1024 {
+        return;
+    }
+    let Ok(text) = fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return;
+    };
+    let Some(servers) = value
+        .get("mcpServers")
+        .and_then(serde_json::Value::as_object)
+        .or_else(|| {
+            value
+                .pointer("/mcp/servers")
+                .and_then(serde_json::Value::as_object)
+        })
+    else {
+        return;
+    };
+    for (name, entry) in servers {
+        classify_mcp_server(
+            name,
+            json_entry_invokes_kern(entry),
+            display,
+            report,
+            diagnostics,
+        );
+    }
+}
+
+fn inspect_mcp_toml(
+    path: &Path,
+    display: &str,
+    report: &mut CoexistenceReport,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let Ok(metadata) = fs::metadata(path) else {
+        return;
+    };
+    if !metadata.is_file() || metadata.len() > 2 * 1024 * 1024 {
+        return;
+    }
+    let Ok(text) = fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(value) = toml::from_str::<toml::Value>(&text) else {
+        return;
+    };
+    let Some(servers) = value.get("mcp_servers").and_then(toml::Value::as_table) else {
+        return;
+    };
+    for (name, entry) in servers {
+        classify_mcp_server(
+            name,
+            toml_entry_invokes_kern(entry),
+            display,
+            report,
+            diagnostics,
+        );
+    }
+}
+
+fn inspect_mcp_config(
+    path: &Path,
+    display: &str,
+    report: &mut CoexistenceReport,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    if !path.is_file() {
+        return;
+    }
+    match path
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("toml") => inspect_mcp_toml(path, display, report, diagnostics),
+        Some("json") => inspect_mcp_json(path, display, report, diagnostics),
+        _ => {}
+    }
+}
+
+fn inspect_coexistence(
+    project: &ProjectPaths,
+    probe: &EnvProbe,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> CoexistenceReport {
+    let mut report = CoexistenceReport::default();
+
+    for rel in PROJECT_INSTRUCTION_FILES {
+        if project.root.join(rel).is_file() {
+            report.detected_systems.push(format!("instructions:{rel}"));
+        }
+    }
+    for rel in [".codex/hooks.json", ".cursor/hooks.json"] {
+        if project.root.join(rel).is_file() {
+            report.detected_systems.push(format!("hooks:{rel}"));
+        }
+    }
+    // Existing non-Kern hook handlers in Claude Code settings are preserved by
+    // integration; list them as coexisting automation.
+    for rel in [".claude/settings.json", ".claude/settings.local.json"] {
+        let path = project.root.join(rel);
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        let Some(hooks) = value.get("hooks").and_then(serde_json::Value::as_object) else {
+            continue;
+        };
+        for (event, groups) in hooks {
+            let has_other = groups
+                .as_array()
+                .map(|groups| {
+                    groups.iter().any(|group| {
+                        group
+                            .get("hooks")
+                            .and_then(serde_json::Value::as_array)
+                            .map(|handlers| {
+                                handlers.iter().any(|handler| {
+                                    handler
+                                        .get("command")
+                                        .and_then(serde_json::Value::as_str)
+                                        .is_some_and(|command| {
+                                            !kern_adapter_claude_code::command_invokes_kern_hook(
+                                                command,
+                                            )
+                                        })
+                                })
+                            })
+                            .unwrap_or(false)
+                    })
+                })
+                .unwrap_or(false);
+            if has_other {
+                report.detected_systems.push(format!("hooks:{rel}#{event}"));
+            }
+        }
+    }
+    for rel in PROJECT_MCP_FILES {
+        let path = project.root.join(rel);
+        inspect_mcp_config(&path, rel, &mut report, diagnostics);
+    }
+    if let Some(home) = &probe.home_dir {
+        for rel in HOME_MCP_FILES {
+            let path = home.join(rel);
+            let display = format!("~/{}", rel.replace('\\', "/"));
+            inspect_mcp_config(&path, &display, &mut report, diagnostics);
+        }
+    }
+
+    report.detected_systems.sort();
+    report.detected_systems.dedup();
+    report.conflicts.sort();
+    report.conflicts.dedup();
+    if !report.detected_systems.is_empty() {
+        push_diagnostic(
+            diagnostics,
+            "coexistence_detected",
+            "coexistence",
+            Severity::Info,
+            "Other project memory/hook/MCP systems detected",
+            format!(
+                "Read-only coexistence scan found: {}. Kern keeps its own namespaces (`kern` MCP server, `kern_*` tools, `kern://` resources, project-local `.kern/` storage).",
+                report.detected_systems.join(", ")
+            ),
+            Some("No action is required when these systems are intentional. Kern integration preserves existing entries and reports collisions instead of overwriting them."),
+        );
+    }
+    report
 }
 
 fn policy_has_rules(config: &ProjectConfig) -> bool {
@@ -711,6 +1030,7 @@ pub fn run_doctor_with_env(
 
     // ---------------- project level ----------------
     let mut project_report = None;
+    let mut coexistence = CoexistenceReport::default();
     let mut auto_refresh_enabled = None;
     let mut auto_refresh_interval_seconds = 60u64;
 
@@ -791,6 +1111,10 @@ pub fn run_doctor_with_env(
                 );
                 ProjectConfig::default()
             };
+
+            // Coexistence detection is read-only and never rewrites other
+            // systems' memory, hooks or MCP entries.
+            coexistence = inspect_coexistence(project, probe, &mut diagnostics);
 
             // Hook detection and policy enforcement expectations
             auto_refresh_enabled = Some(config.automation.auto_refresh);
@@ -984,6 +1308,7 @@ pub fn run_doctor_with_env(
         home: kerns.home.to_string_lossy().to_string(),
         project: project_report,
         harnesses: harness_statuses,
+        coexistence,
         diagnostics,
         summary,
     }
@@ -2115,6 +2440,62 @@ mod tests {
         assert!(claude.installed);
         assert!(claude.executable.as_deref().unwrap().ends_with(exe_name));
         assert!(find(&report, "mcp_not_configured").is_some());
+    }
+
+    #[test]
+    fn coexistence_detects_other_systems_and_kern_name_collisions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (project, kerns) = init_project(&tmp.path().join("proj"), &tmp.path().join("home"));
+        fs::write(project.root.join("CLAUDE.md"), "# Project notes\n").unwrap();
+        fs::write(
+            project.root.join(".mcp.json"),
+            r#"{"mcpServers":{"kern":{"command":"other-agent","args":["mcp"]},"memory":{"command":"npx","args":["@modelcontextprotocol/server-memory"]}}}"#,
+        )
+        .unwrap();
+        let home = tmp.path().join("home");
+        fs::create_dir_all(home.join(".codex")).unwrap();
+        fs::write(
+            home.join(".codex/config.toml"),
+            "[mcp_servers.mem0]\ncommand = \"mem0-mcp\"\nargs = []\n",
+        )
+        .unwrap();
+        let report = run_doctor_with_env(Some(&project), &kerns, &env_with_path(None, &home));
+        assert!(!report.has_errors());
+        assert!(report
+            .coexistence
+            .detected_systems
+            .iter()
+            .any(|item| item == "instructions:CLAUDE.md"));
+        assert!(report
+            .coexistence
+            .detected_systems
+            .iter()
+            .any(|item| item == "mcp:.mcp.json#memory"));
+        assert!(report
+            .coexistence
+            .detected_systems
+            .iter()
+            .any(|item| item == "mcp:~/.codex/config.toml#mem0"));
+        assert_eq!(report.coexistence.conflicts.len(), 1);
+        assert!(find(&report, "mcp_name_conflict").is_some());
+        assert!(find(&report, "coexistence_detected").is_some());
+        assert_eq!(report.coexistence.mcp_server_key, "kern");
+        assert_eq!(report.coexistence.tool_prefix, "kern_");
+
+        // A real Kern entry is namespaced correctly and is not a conflict.
+        fs::write(
+            project.root.join(".mcp.json"),
+            r#"{"mcpServers":{"kern":{"command":"kern","args":["mcp"]},"memory":{"command":"npx","args":["memory"]}}}"#,
+        )
+        .unwrap();
+        let report = run_doctor_with_env(Some(&project), &kerns, &env_with_path(None, &home));
+        assert!(report.coexistence.conflicts.is_empty());
+        assert!(find(&report, "mcp_name_conflict").is_none());
+        assert!(report
+            .coexistence
+            .detected_systems
+            .iter()
+            .any(|item| item == "mcp:.mcp.json#memory"));
     }
 
     #[test]

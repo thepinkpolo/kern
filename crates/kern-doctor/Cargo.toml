@@ -12,6 +12,7 @@ rust-version.workspace = true
 kern-core = { path = "../kern-core", version = "0.1.0" }
 kern-storage = { path = "../kern-storage", version = "0.1.0" }
 kern-protocol = { path = "../kern-protocol", version = "0.1.0" }
+kern-adapter-claude-code = { path = "../adapters/kern-adapter-claude-code", version = "0.1.0" }
 kern-sdk = { path = "../kern-sdk", version = "0.1.0" }
 kern-project = { path = "../kern-project", version = "0.1.0" }
 serde = { workspace = true }

@@ -50,6 +50,54 @@ pub fn manifest() -> AdapterManifest {
         .expect("claude-code is a built-in adapter manifest")
 }
 
+/// Whether a hook command invokes the Kern Claude Code hook, e.g.
+/// `kern hook claude-code` or `"/opt/kern/bin/kern.exe" hook claude-code`.
+///
+/// Matching is token-based (not substring-based) so unrelated commands that
+/// merely mention the words cannot be confused with a Kern hook.
+fn split_command_tokens(command: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    for ch in command.chars() {
+        match quote {
+            Some(active) => {
+                if ch == active {
+                    quote = None;
+                } else {
+                    current.push(ch);
+                }
+            }
+            None => {
+                if ch == '"' || ch == '\'' {
+                    quote = Some(ch);
+                } else if ch.is_whitespace() {
+                    if !current.is_empty() {
+                        tokens.push(std::mem::take(&mut current));
+                    }
+                } else {
+                    current.push(ch);
+                }
+            }
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+pub fn command_invokes_kern_hook(command: &str) -> bool {
+    let tokens = split_command_tokens(command);
+    if tokens.len() < 3 || tokens[1] != "hook" || tokens[2] != "claude-code" {
+        return false;
+    }
+    let exe = tokens[0].replace('\\', "/");
+    let base = exe.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
+    let base = base.strip_suffix(".exe").unwrap_or(&base);
+    base == "kern"
+}
+
 /// Claude Code hook events this adapter normalizes.
 pub fn supported_hook_events() -> &'static [&'static str] {
     SUPPORTED_HOOK_EVENTS
@@ -736,6 +784,21 @@ mod tests {
             additional_context_output("PostToolUseFailure", "tests failed"),
             post_tool_failure_output("tests failed")
         );
+    }
+
+    #[test]
+    fn kern_hook_command_detection_is_token_based() {
+        assert!(command_invokes_kern_hook("kern hook claude-code"));
+        assert!(command_invokes_kern_hook(
+            "\"C:\\Program Files\\Kern\\kern.exe\" hook claude-code"
+        ));
+        assert!(command_invokes_kern_hook(
+            "/usr/local/bin/kern hook claude-code --x"
+        ));
+        assert!(!command_invokes_kern_hook("echo kern hook claude-code"));
+        assert!(!command_invokes_kern_hook("notkern hook claude-code"));
+        assert!(!command_invokes_kern_hook("kern hook other"));
+        assert!(!command_invokes_kern_hook("kern"));
     }
 
     #[test]

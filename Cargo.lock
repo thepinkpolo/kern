@@ -549,6 +549,7 @@ dependencies = [
 name = "kern-doctor"
 version = "0.1.0"
 dependencies = [
+ "kern-adapter-claude-code",
  "kern-core",
  "kern-project",
  "kern-protocol",
