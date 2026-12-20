@@ -1,5 +1,5 @@
 /// Current schema version written to `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// Migration from v1 to v2: explicitly mark previously implicit derived
 /// knowledge so indexing only replaces reconstruction-owned rows.
@@ -10,6 +10,25 @@ WHERE owner IS NULL
   AND critical = 0
   AND provenance IN ('verified_fact', 'inferred', 'unknown')
   AND (tags LIKE '%"global"%' OR source_path IS NOT NULL);
+"#;
+
+/// Migration from v2 to v3: recorded local quality-gate executions.
+pub const SCHEMA_V3: &str = r#"
+CREATE TABLE IF NOT EXISTS check_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    gate TEXT NOT NULL,
+    command TEXT NOT NULL,
+    status TEXT NOT NULL,
+    exit_code INTEGER,
+    duration_ms INTEGER NOT NULL,
+    output_digest TEXT,
+    output_summary TEXT,
+    task_id TEXT,
+    session_id TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_check_runs_gate_ts ON check_runs(gate, ts);
+CREATE INDEX IF NOT EXISTS idx_check_runs_task_gate ON check_runs(task_id, gate, id);
 "#;
 
 /// Initial schema. Every statement is idempotent so fresh and recovered

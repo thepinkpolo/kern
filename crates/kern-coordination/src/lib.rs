@@ -33,14 +33,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use kern_core::action::normalize_rel_path;
-use kern_core::config::CoordinationSection;
+use kern_core::config::{CoordinationSection, ProjectConfig};
 use kern_core::ids::{now_rfc3339, timestamp_after_seconds};
 use kern_core::models::{
     AuditOutcome, FailureRecord, Lock, LockMode, Message, MessageKind, NewAudit, NewSession,
     NewTask, Session, SessionStatus, Task, TaskPriority, TaskStatus,
 };
 use kern_core::{KernError, Result};
-use kern_storage::{Store, TaskFilter};
+use kern_storage::{check_run_is_current_passing, Store, TaskFilter};
 
 /// Upper bound on rows fetched for coordination scans and pairwise conflict
 /// detection. This is intentionally generous: a single project is not expected
@@ -328,6 +328,44 @@ pub fn release_task(store: &Store, task_id: &str, session_id: &str) -> Result<Ta
         }),
     )?;
     Ok(task)
+}
+
+/// Enforce the optional task-completion quality gate.
+///
+/// When `checks.require_for_task_completion` is true and gates are configured,
+/// the task must have a passing recorded check run for every configured gate
+/// whose timestamp is at or after the task's last update. With the option
+/// disabled (the default) this is a no-op. Read-only; called before
+/// [`complete_task`] by CLI and MCP surfaces.
+pub fn verify_task_completion_gate(
+    store: &Store,
+    config: &ProjectConfig,
+    task_id: &str,
+) -> Result<()> {
+    if !config.checks.require_for_task_completion || config.checks.gates.is_empty() {
+        return Ok(());
+    }
+    let task = store
+        .get_task(task_id)?
+        .ok_or_else(|| KernError::NotFound(format!("task `{task_id}`")))?;
+    let mut missing = Vec::new();
+    for gate in &config.checks.gates {
+        match store.latest_check_run_for_task(task_id, &gate.name)? {
+            Some(run) if check_run_is_current_passing(&run, &task.updated_at) => {}
+            Some(run) => missing.push(format!(
+                "{} (latest run at {} is {} and may predate the task update)",
+                gate.name, run.ts, run.status
+            )),
+            None => missing.push(format!("{} (no recorded check run)", gate.name)),
+        }
+    }
+    if !missing.is_empty() {
+        return Err(KernError::Conflict(format!(
+            "task completion quality gate requires passing `kern check run --task {task_id}` for: {}",
+            missing.join(", ")
+        )));
+    }
+    Ok(())
 }
 
 /// Mark a task done with completion evidence.

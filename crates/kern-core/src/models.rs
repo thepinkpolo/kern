@@ -615,6 +615,76 @@ pub struct UsageSummary {
     pub net_estimated_tokens_saved: i64,
 }
 
+/// Outcome of one local quality-gate execution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckStatus {
+    Passed,
+    Failed,
+    TimedOut,
+}
+
+impl CheckStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CheckStatus::Passed => "passed",
+            CheckStatus::Failed => "failed",
+            CheckStatus::TimedOut => "timed_out",
+        }
+    }
+}
+
+impl fmt::Display for CheckStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for CheckStatus {
+    type Err = KernError;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "passed" | "pass" | "ok" => Ok(CheckStatus::Passed),
+            "failed" | "fail" => Ok(CheckStatus::Failed),
+            "timed_out" | "timeout" | "timedout" => Ok(CheckStatus::TimedOut),
+            other => Err(KernError::InvalidInput(format!(
+                "unknown check status `{other}`"
+            ))),
+        }
+    }
+}
+
+/// Input for recording one quality-gate execution.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct NewCheckRun {
+    pub gate: String,
+    pub command: String,
+    pub status: CheckStatus,
+    pub exit_code: Option<i32>,
+    pub duration_ms: i64,
+    pub output_digest: Option<String>,
+    pub output_summary: Option<String>,
+    pub task_id: Option<String>,
+    pub session_id: Option<String>,
+}
+
+/// A recorded local quality-gate execution (evidence, not a model claim).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CheckRun {
+    pub id: i64,
+    pub ts: String,
+    pub gate: String,
+    pub command: String,
+    pub status: CheckStatus,
+    pub exit_code: Option<i32>,
+    pub duration_ms: i64,
+    pub output_digest: Option<String>,
+    pub output_summary: Option<String>,
+    pub task_id: Option<String>,
+    pub session_id: Option<String>,
+}
+
 /// A repeated failure signature tracked across sessions.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct FailureRecord {

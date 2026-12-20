@@ -372,7 +372,7 @@ fn doctor_json_reports_health_and_detects_broken_configs() {
     assert!(output.status.success(), "warnings should not fail doctor");
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["summary"]["errors"], 0);
-    assert_eq!(report["project"]["schema_version"], 2);
+    assert_eq!(report["project"]["schema_version"], 3);
     let ids: Vec<&str> = report["diagnostics"]
         .as_array()
         .unwrap()
@@ -1277,4 +1277,290 @@ fn plugins_are_validated_and_trust_is_not_assumed() {
         .unwrap()
         .iter()
         .any(|d| d["id"] == "plugin_invalid"));
+}
+
+#[test]
+fn quality_gates_record_evidence_and_gate_task_completion() {
+    let env = TestEnv::new();
+    env.init();
+    let config_path = env.project.join(".kern/config.toml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    assert!(config.contains("require_for_task_completion = false"));
+    assert!(config.contains("gates = []"));
+    let config = config
+        .replacen(
+            "require_for_task_completion = false",
+            "require_for_task_completion = true",
+            1,
+        )
+        .replacen(
+            "gates = []",
+            "[[checks.gates]]\nname = \"smoke\"\ncommand = \"echo gate-ok sk-ant-abcdefghijklmnopqrstuvwxyz123456\"\n",
+            1,
+        );
+    fs::write(&config_path, config).unwrap();
+
+    let session = env.json(&["--json", "sessions", "register", "--harness", "claude-code"]);
+    let session_id = session["id"].as_str().unwrap().to_string();
+    let task = env.json(&[
+        "--json",
+        "tasks",
+        "add",
+        "Run quality gates",
+        "--session",
+        &session_id,
+    ]);
+    let task_id = task["task"]["id"].as_str().unwrap().to_string();
+    env.json(&[
+        "--json",
+        "tasks",
+        "claim",
+        &task_id,
+        "--session",
+        &session_id,
+    ]);
+
+    // Completion is blocked before any recorded gate evidence.
+    let blocked = env.run(&[
+        "--json",
+        "tasks",
+        "complete",
+        &task_id,
+        "--evidence",
+        "attempted without checks",
+        "--session",
+        &session_id,
+    ]);
+    assert!(!blocked.status.success());
+    assert!(
+        String::from_utf8_lossy(&blocked.stdout).contains("quality gate"),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&blocked.stdout),
+        String::from_utf8_lossy(&blocked.stderr)
+    );
+
+    let run = env.json(&[
+        "--json",
+        "check",
+        "run",
+        "--task",
+        &task_id,
+        "--session",
+        &session_id,
+    ]);
+    assert_eq!(run["passed"], true);
+    assert_eq!(run["gates"][0]["gate"], "smoke");
+    assert_eq!(run["gates"][0]["status"], "passed");
+    assert_eq!(run["gates"][0]["exit_code"], 0);
+    assert!(run["gates"][0]["output_summary"]
+        .as_str()
+        .unwrap()
+        .contains("gate-ok"));
+    assert!(!run
+        .to_string()
+        .contains("sk-ant-abcdefghijklmnopqrstuvwxyz123456"));
+    let recorded = env.json(&["--json", "check", "list", "--task", &task_id]);
+    assert_eq!(recorded.as_array().unwrap().len(), 1);
+    assert_eq!(recorded[0]["id"], run["gates"][0]["id"]);
+
+    // Updating the task after the run makes that run stale evidence.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    env.json(&[
+        "--json",
+        "tasks",
+        "update",
+        &task_id,
+        "--description",
+        "changed after the first check",
+        "--session",
+        &session_id,
+    ]);
+    let stale = env.run(&[
+        "--json",
+        "tasks",
+        "complete",
+        &task_id,
+        "--evidence",
+        "stale check",
+        "--session",
+        &session_id,
+    ]);
+    assert!(!stale.status.success());
+    assert!(String::from_utf8_lossy(&stale.stdout).contains("quality gate"));
+
+    let rerun = env.json(&[
+        "--json",
+        "check",
+        "run",
+        "--gate",
+        "smoke",
+        "--task",
+        &task_id,
+        "--session",
+        &session_id,
+    ]);
+    assert_eq!(rerun["passed"], true);
+    let completed = env.json(&[
+        "--json",
+        "tasks",
+        "complete",
+        &task_id,
+        "--evidence",
+        "smoke gate passed after update",
+        "--session",
+        &session_id,
+    ]);
+    assert_eq!(completed["status"], "done");
+
+    // Failing commands are recorded with non-zero exit status and exit code 1.
+    let failing_config = fs::read_to_string(&config_path).unwrap().replace(
+        "command = \"echo gate-ok sk-ant-abcdefghijklmnopqrstuvwxyz123456\"",
+        "command = \"echo gate-fail && exit 1\"",
+    );
+    fs::write(&config_path, failing_config).unwrap();
+    let failed = env.run(&["--json", "check", "run", "--gate", "smoke"]);
+    assert_eq!(failed.status.code(), Some(1));
+    let failed_json: Value = serde_json::from_slice(&failed.stdout).unwrap();
+    assert_eq!(failed_json["passed"], false);
+    assert_eq!(failed_json["gates"][0]["status"], "failed");
+    assert_eq!(failed_json["gates"][0]["exit_code"], 1);
+    let all = env.json(&["--json", "check", "list", "--gate", "smoke"]);
+    assert!(all.as_array().unwrap().len() >= 3);
+}
+
+#[test]
+fn usage_record_and_recovery_cli_workflows_redact_and_persist() {
+    let env = TestEnv::new();
+    env.init();
+    env.json(&[
+        "--json",
+        "knowledge",
+        "add",
+        "--kind",
+        "constraint",
+        "--title",
+        "Recovery critical rule",
+        "--content",
+        "Preserve evidence before changing code.",
+        "--critical",
+    ]);
+    let sender = env.json(&[
+        "--json",
+        "sessions",
+        "register",
+        "--harness",
+        "claude-code",
+        "--external-id",
+        "sender-1",
+    ]);
+    let sender_id = sender["id"].as_str().unwrap().to_string();
+    let receiver = env.json(&[
+        "--json",
+        "sessions",
+        "register",
+        "--harness",
+        "codex",
+        "--external-id",
+        "receiver-1",
+    ]);
+    let receiver_id = receiver["id"].as_str().unwrap().to_string();
+    let task = env.json(&[
+        "--json",
+        "tasks",
+        "add",
+        "Recover interrupted work",
+        "--file",
+        "src/lib.rs",
+        "--session",
+        &receiver_id,
+    ]);
+    let task_id = task["task"]["id"].as_str().unwrap().to_string();
+    env.json(&[
+        "--json",
+        "tasks",
+        "claim",
+        &task_id,
+        "--session",
+        &receiver_id,
+    ]);
+    env.json(&[
+        "--json",
+        "messages",
+        "send",
+        "--from",
+        &sender_id,
+        "--to",
+        &receiver_id,
+        "--task",
+        &task_id,
+        "--kind",
+        "handoff",
+        "Continue this task; token sk-ant-abcdefghijklmnopqrstuvwxyz123456",
+    ]);
+
+    let recovery = env.json(&[
+        "--json",
+        "context",
+        "--recover",
+        "--session",
+        &receiver_id,
+        "--query",
+        "recover work",
+    ]);
+    assert_eq!(recovery["version"], "1.0");
+    assert_eq!(recovery["session"]["id"], receiver_id);
+    assert_eq!(recovery["handoff_messages"].as_array().unwrap().len(), 1);
+    assert_eq!(recovery["owned_tasks"][0]["id"], task_id);
+    assert_eq!(recovery["context"]["usage_recorded"], true);
+    let rendered = recovery["text"].as_str().unwrap();
+    assert!(rendered.contains("Recovery critical rule"));
+    assert!(rendered.contains("Recover interrupted work"));
+    assert!(rendered.contains("Handoff") || rendered.contains("handoff"));
+    assert_eq!(rendered.matches("</kern-recovery>").count(), 1);
+    assert!(!recovery
+        .to_string()
+        .contains("sk-ant-abcdefghijklmnopqrstuvwxyz123456"));
+
+    // --recover without a session is an input error.
+    let missing_session = env.run(&["--json", "context", "--recover"]);
+    assert!(!missing_session.status.success());
+
+    let recorded = env.json(&[
+        "--json",
+        "usage",
+        "record",
+        "--operation",
+        "cli.test.turn",
+        "--session",
+        &receiver_id,
+        "--input-tokens",
+        "10",
+        "--output-tokens",
+        "15",
+        "--source",
+        "manual wrapper sk-ant-abcdefghijklmnopqrstuvwxyz123456",
+    ]);
+    assert_eq!(recorded["measured_tokens"], 25);
+    assert!(recorded["estimated_tokens_saved"].is_null());
+    assert_eq!(recorded["operation"], "cli.test.turn");
+    assert!(!recorded
+        .to_string()
+        .contains("sk-ant-abcdefghijklmnopqrstuvwxyz123456"));
+
+    let mismatch = env.run(&[
+        "--json",
+        "usage",
+        "record",
+        "--input-tokens",
+        "1",
+        "--output-tokens",
+        "2",
+        "--measured-tokens",
+        "4",
+    ]);
+    assert!(!mismatch.status.success());
+    assert!(String::from_utf8_lossy(&mismatch.stdout).contains("measured_tokens"));
+
+    let summary = env.json(&["--json", "usage", "summary"]);
+    assert_eq!(summary["measured_tokens"], 25);
 }

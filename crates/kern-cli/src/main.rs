@@ -1,6 +1,7 @@
 //! The `kern` command line interface.
 
 mod args;
+mod check;
 mod hook;
 mod util;
 
@@ -61,6 +62,7 @@ fn run(cli: Cli) -> Result<i32> {
         Command::Locks { command } => cmd_locks(json, dir.as_deref(), command),
         Command::Audit { command } => cmd_audit(json, dir.as_deref(), command),
         Command::Usage { command } => cmd_usage(json, dir.as_deref(), command),
+        Command::Check { command } => check::cmd_check(json, dir.as_deref(), command),
         Command::Failures { command } => cmd_failures(json, dir.as_deref(), command),
         Command::Messages { command } => cmd_messages(json, dir.as_deref(), command),
         Command::Checkpoint { command } => cmd_checkpoint(json, dir.as_deref(), command),
@@ -860,6 +862,8 @@ fn cmd_tasks(json: bool, dir: Option<&Path>, command: TasksCommand) -> Result<i3
             evidence,
             session,
         } => {
+            let config = load_project_config(&project)?;
+            kern_coordination::verify_task_completion_gate(&store, &config, &task_id)?;
             let evidence = redactor.redact(&evidence).text;
             let task =
                 kern_coordination::complete_task(&store, &task_id, session.as_deref(), &evidence)?;

@@ -751,6 +751,7 @@ impl McpContext {
     fn tool_complete_task(&mut self, args: &Map<String, Value>) -> Result<String> {
         let task_id = required_str(args, "task_id")?;
         let evidence = required_str(args, "evidence")?;
+        kern_coordination::verify_task_completion_gate(&self.store, &self.config, task_id)?;
         let evidence = self.redactor.redact(evidence).text;
         let task = kern_coordination::complete_task(
             &self.store,

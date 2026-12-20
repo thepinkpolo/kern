@@ -76,6 +76,11 @@ pub enum Command {
         #[command(subcommand)]
         command: UsageCommand,
     },
+    /// Run and inspect recorded local quality gates.
+    Check {
+        #[command(subcommand)]
+        command: CheckCommand,
+    },
     /// Inspect repeated command failure signatures.
     Failures {
         #[command(subcommand)]
@@ -456,6 +461,31 @@ pub enum UsageCommand {
         /// Optional JSON object with extra provenance metadata.
         #[arg(long, value_name = "JSON")]
         details: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum CheckCommand {
+    /// Run configured local quality gates and record their evidence.
+    Run {
+        /// Run only this configured gate (default: all gates).
+        #[arg(long)]
+        gate: Option<String>,
+        /// Attach recorded evidence to this task for the optional completion gate.
+        #[arg(long)]
+        task: Option<String>,
+        /// Registered session id recorded as the actor.
+        #[arg(long)]
+        session: Option<String>,
+    },
+    /// List recorded quality-gate runs (newest first).
+    List {
+        #[arg(long)]
+        gate: Option<String>,
+        #[arg(long)]
+        task: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
     },
 }
 

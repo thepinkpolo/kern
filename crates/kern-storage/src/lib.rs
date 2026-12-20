@@ -5,6 +5,7 @@
 //! leaves this file unless explicitly exported or queried.
 
 mod audit;
+mod checks;
 mod coordination;
 mod failures;
 mod files;
@@ -14,6 +15,7 @@ mod sessions;
 mod usage;
 
 pub use audit::AuditFilter;
+pub use checks::check_run_is_current_passing;
 pub use coordination::TaskFilter;
 pub use failures::{failure_signature, normalize_command, normalize_output};
 pub use knowledge::{KnowledgeCounts, KnowledgeFilter};
@@ -181,6 +183,14 @@ impl Store {
                 ))
                 .map_err(map_sqlite)?;
         }
+        if version < 3 {
+            self.conn
+                .execute_batch(&format!(
+                    "BEGIN IMMEDIATE;\n{}\nPRAGMA user_version = 3;\nCOMMIT;",
+                    schema::SCHEMA_V3
+                ))
+                .map_err(map_sqlite)?;
+        }
         Ok(())
     }
 
@@ -337,5 +347,19 @@ mod migration_tests {
             store.get_knowledge("kn_untrusted").unwrap().unwrap().owner,
             None
         );
+        // Schema v3 table exists and accepts check-run evidence.
+        store
+            .record_check_run(&kern_core::models::NewCheckRun {
+                gate: "smoke".into(),
+                command: "echo ok".into(),
+                status: kern_core::models::CheckStatus::Passed,
+                exit_code: Some(0),
+                duration_ms: 1,
+                output_digest: None,
+                output_summary: None,
+                task_id: None,
+                session_id: None,
+            })
+            .unwrap();
     }
 }

@@ -115,6 +115,7 @@ pub struct ProjectConfig {
     pub retention: RetentionSection,
     pub coordination: CoordinationSection,
     pub automation: AutomationSection,
+    pub checks: ChecksSection,
     /// Adapter-specific settings. Values are opaque to core and interpreted by
     /// the matching adapter after capability checks.
     pub integrations: toml::Table,
@@ -130,6 +131,7 @@ impl Default for ProjectConfig {
             retention: RetentionSection::default(),
             coordination: CoordinationSection::default(),
             automation: AutomationSection::default(),
+            checks: ChecksSection::default(),
             integrations: toml::Table::new(),
         }
     }
@@ -333,6 +335,37 @@ impl Default for AutomationSection {
     }
 }
 
+/// One developer-configured local quality gate command.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CheckGate {
+    pub name: String,
+    pub command: String,
+}
+
+/// Quality gate settings and recorded local check commands.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ChecksSection {
+    /// When true, task completion requires a passing check run (newer than the
+    /// task's last update) for every configured gate, recorded with `--task`.
+    pub require_for_task_completion: bool,
+    /// Per-gate execution timeout in seconds (1..=3600).
+    pub timeout_seconds: u64,
+    /// Commands executed locally by `kern check run`. They are trusted
+    /// developer configuration, never derived from imported knowledge.
+    pub gates: Vec<CheckGate>,
+}
+
+impl Default for ChecksSection {
+    fn default() -> Self {
+        Self {
+            require_for_task_completion: false,
+            timeout_seconds: 300,
+            gates: Vec::new(),
+        }
+    }
+}
+
 impl ProjectConfig {
     pub fn load(path: &Path) -> Result<Self> {
         let text = fs::read_to_string(path).map_err(|err| {
@@ -374,6 +407,40 @@ impl ProjectConfig {
             return Err(KernError::Config(
                 "automation.refresh_interval_seconds must be at most 31536000".into(),
             ));
+        }
+        if self.checks.timeout_seconds == 0 || self.checks.timeout_seconds > 3600 {
+            return Err(KernError::Config(
+                "checks.timeout_seconds must be between 1 and 3600".into(),
+            ));
+        }
+        if self.checks.gates.len() > 50 {
+            return Err(KernError::Config(
+                "checks.gates may contain at most 50 gates".into(),
+            ));
+        }
+        let mut gate_names = std::collections::BTreeSet::new();
+        for gate in &self.checks.gates {
+            let name = gate.name.trim();
+            if name.is_empty() {
+                return Err(KernError::Config(
+                    "check gate name must not be empty".into(),
+                ));
+            }
+            if name.chars().count() > 100 {
+                return Err(KernError::Config(
+                    "check gate name must be at most 100 characters".into(),
+                ));
+            }
+            if !gate_names.insert(name) {
+                return Err(KernError::Config(format!(
+                    "duplicate check gate name `{name}`"
+                )));
+            }
+            if gate.command.trim().is_empty() {
+                return Err(KernError::Config(format!(
+                    "check gate `{name}` command must not be empty"
+                )));
+            }
         }
         for pattern in self
             .policy
@@ -533,5 +600,35 @@ mod tests {
         let mut config = ProjectConfig::default();
         config.automation.refresh_interval_seconds = 31_536_001;
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn check_gates_validate_names_commands_and_timeout() {
+        let mut config = ProjectConfig::default();
+        assert!(!config.checks.require_for_task_completion);
+        assert_eq!(config.checks.timeout_seconds, 300);
+        config.checks.gates = vec![
+            CheckGate {
+                name: "fmt".into(),
+                command: "cargo fmt --all -- --check".into(),
+            },
+            CheckGate {
+                name: "test".into(),
+                command: "cargo test".into(),
+            },
+        ];
+        config.validate().unwrap();
+
+        let mut duplicate = config.clone();
+        duplicate.checks.gates[1].name = "fmt".into();
+        assert!(duplicate.validate().is_err());
+
+        let mut blank = config.clone();
+        blank.checks.gates[0].command = "   ".into();
+        assert!(blank.validate().is_err());
+
+        let mut timeout = config.clone();
+        timeout.checks.timeout_seconds = 0;
+        assert!(timeout.validate().is_err());
     }
 }
