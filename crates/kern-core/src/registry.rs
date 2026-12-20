@@ -197,6 +197,19 @@ impl HomeLock {
                     }
                     std::thread::sleep(Duration::from_millis(10));
                 }
+                // Windows can transiently report a sharing/access violation
+                // while another process is creating or removing the lock
+                // directory. Retry briefly instead of failing the whole init.
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        std::io::ErrorKind::PermissionDenied
+                            | std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
                 Err(err) => return Err(KernError::Io(err)),
             }
         }
