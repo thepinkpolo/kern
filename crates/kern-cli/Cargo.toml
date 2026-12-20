@@ -1,4 +1,4 @@
-﻿[[bin]]
+[[bin]]
 name = "kern"
 path = "src/main.rs"
 
@@ -13,19 +13,19 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-kern-core = { path = "../kern-core", version = "0.1.0" }
-kern-storage = { path = "../kern-storage", version = "0.1.0" }
-kern-protocol = { path = "../kern-protocol", version = "0.1.0" }
-kern-security = { path = "../kern-security", version = "0.1.0" }
-kern-policy = { path = "../kern-policy", version = "0.1.0" }
-kern-sdk = { path = "../kern-sdk", version = "0.1.0" }
-kern-audit = { path = "../kern-audit", version = "0.1.0" }
-kern-project = { path = "../kern-project", version = "0.1.0" }
-kern-context = { path = "../kern-context", version = "0.1.0" }
-kern-coordination = { path = "../kern-coordination", version = "0.1.0" }
-kern-doctor = { path = "../kern-doctor", version = "0.1.0" }
-kern-mcp = { path = "../kern-mcp", version = "0.1.0" }
-kern-adapter-claude-code = { path = "../adapters/kern-adapter-claude-code", version = "0.1.0" }
+kern-core = { path = "../kern-core", version = "0.2.0" }
+kern-storage = { path = "../kern-storage", version = "0.2.0" }
+kern-protocol = { path = "../kern-protocol", version = "0.2.0" }
+kern-security = { path = "../kern-security", version = "0.2.0" }
+kern-policy = { path = "../kern-policy", version = "0.2.0" }
+kern-sdk = { path = "../kern-sdk", version = "0.2.0" }
+kern-audit = { path = "../kern-audit", version = "0.2.0" }
+kern-project = { path = "../kern-project", version = "0.2.0" }
+kern-context = { path = "../kern-context", version = "0.2.0" }
+kern-coordination = { path = "../kern-coordination", version = "0.2.0" }
+kern-doctor = { path = "../kern-doctor", version = "0.2.0" }
+kern-mcp = { path = "../kern-mcp", version = "0.2.0" }
+kern-adapter-claude-code = { path = "../adapters/kern-adapter-claude-code", version = "0.2.0" }
 clap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

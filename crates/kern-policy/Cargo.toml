@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "kern-policy"
 description = "Deterministic policy engine for protected paths, commands, dependencies and project rules."
 version.workspace = true
@@ -9,7 +9,7 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-kern-core = { path = "../kern-core", version = "0.1.0" }
+kern-core = { path = "../kern-core", version = "0.2.0" }
 globset = { workspace = true }
 regex = { workspace = true }
 serde = { workspace = true }

@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "kern-adapter-claude-code"
 description = "Claude Code hook adapter for the Universal Hook Protocol."
 version.workspace = true
@@ -9,8 +9,8 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-kern-core = { path = "../../kern-core", version = "0.1.0" }
-kern-protocol = { path = "../../kern-protocol", version = "0.1.0" }
+kern-core = { path = "../../kern-core", version = "0.2.0" }
+kern-protocol = { path = "../../kern-protocol", version = "0.2.0" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

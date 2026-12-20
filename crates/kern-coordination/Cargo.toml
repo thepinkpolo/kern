@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "kern-coordination"
 description = "Session registration, task ownership, handoffs, cooperative locks, messaging and duplicate work detection."
 version.workspace = true
@@ -9,8 +9,8 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-kern-core = { path = "../kern-core", version = "0.1.0" }
-kern-storage = { path = "../kern-storage", version = "0.1.0" }
+kern-core = { path = "../kern-core", version = "0.2.0" }
+kern-storage = { path = "../kern-storage", version = "0.2.0" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
