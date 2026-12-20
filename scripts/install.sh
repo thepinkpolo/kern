@@ -31,7 +31,7 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || { echo "error: --prefix requires a directory" >&2; exit 2; }
       PREFIX="$2"; shift 2 ;;
     --version)
-      [ $# -ge 2 ] || { echo "error: --version requires a tag (e.g. v0.1.0)" >&2; exit 2; }
+      [ $# -ge 2 ] || { echo "error: --version requires a tag (e.g. v0.2.0)" >&2; exit 2; }
       VERSION="$2"; shift 2 ;;
     --base-url)
       [ $# -ge 2 ] || { echo "error: --base-url requires a URL" >&2; exit 2; }
