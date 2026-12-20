@@ -1156,6 +1156,18 @@ pub fn run_doctor_with_env(
                 );
             }
 
+            if kern_hook_detected && probe.find_executable("kern").is_none() {
+                push_diagnostic(
+                    &mut diagnostics,
+                    "kern_binary_not_on_path",
+                    "automation",
+                    Severity::Warning,
+                    "Kern executable was not found on PATH for hook commands",
+                    "A Claude Code hook invokes `kern hook claude-code`, but `kern` was not found on PATH in the environment doctor inspected. Hooks may fail to start if the harness inherits a PATH without the installed binary.",
+                    Some("Install `kern` on the harness PATH or replace the hook command with an absolute path to the Kern binary, then restart the harness."),
+                );
+            }
+
             if config.automation.auto_refresh && kern_hook_detected {
                 let required = ["SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"];
                 let missing: Vec<&str> = required
@@ -2310,6 +2322,9 @@ mod tests {
         assert!(find(&report, "policy_hook_detected").is_some());
         assert!(!find(&report, "policy_advisory").is_some());
         assert!(report.project.as_ref().unwrap().kern_hook_configured);
+        // The synthetic PATH has no kern executable, so doctor warns about
+        // hook command resolution without failing the project.
+        assert!(find(&report, "kern_binary_not_on_path").is_some());
     }
 
     #[test]
