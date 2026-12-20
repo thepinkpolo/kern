@@ -1,0 +1,59 @@
+# Kern project configuration (safe to commit).
+# Operational data lives under .kern/state/ and is ignored by .kern/.gitignore.
+[project]
+name = "kern"
+description = "Local-first runtime for AI coding agents"
+
+[context]
+max_tokens = 4000
+max_items = 40
+freshness_days = 90
+
+[indexing]
+exclude = []
+max_file_bytes = 524288
+follow_symlinks = false
+
+[policy]
+protected_paths = [
+    ".env",
+    ".env.*",
+    "**/.env",
+    "**/.env.*",
+    "**/*.pem",
+    "**/*.key",
+    ".git/**",
+    "**/.git/**",
+    ".kern/state/**",
+    "**/.kern/state/**",
+]
+restricted_commands = [
+    "rm -rf /",
+    "rm -rf /*",
+    "rm -rf ~",
+    "mkfs*",
+    "dd if=* of=/dev/*",
+    "shutdown*",
+    "reboot*",
+    "git push --force*",
+    "git push -f*",
+]
+approval_commands = [
+    "git push*",
+    "deploy*",
+    "npm publish*",
+    "cargo publish*",
+]
+restricted_dependencies = []
+rules = []
+
+[retention]
+audit_days = 90
+usage_days = 180
+ended_sessions_days = 30
+
+[coordination]
+lock_ttl_seconds = 1800
+session_stale_seconds = 300
+
+[integrations]

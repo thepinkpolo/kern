@@ -7,6 +7,8 @@ Thumbs.db
 # Local Kern runtime data (never commit project databases or operational logs)
 .kern/state/
 .kern/checkpoints/
+.kern/backups/
+.kern/exports/
 .kern/.gitignore
 node_modules/
 docs/.vitepress/cache/
