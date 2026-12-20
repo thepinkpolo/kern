@@ -31,8 +31,21 @@ live in [Backlog](/backlog).
   v2 derived ownership, structured hook enforcement detection, signed token
   accounting; standardized naming as Kern / `kern`.
 - Known follow-ups tracked in the backlog: live Claude Code hook-session test,
-  native adapters beyond Claude Code, first tagged release verification, and
-  automatic measured token-usage ingestion.
+  native adapters beyond Claude Code, automatic transcript-based usage readers
+  and additional benchmarks.
+
+## v0.2.0 — Production-readiness pass (2026-12-20, complete)
+
+- Automatic incremental refresh from hooks/MCP (no daemon) with configurable
+  interval and fail-open behavior.
+- Coexistence detection in doctor, fixed namespaces, conflict-safe atomic
+  integration with backups and rollback.
+- Self-maintaining doctor checks: lifecycle hooks, PATH resolution, index
+  freshness, automation wiring, coexistence collisions.
+- Session recovery packs (CLI + MCP), measured usage ingestion (CLI + MCP),
+  schema v3 recorded local quality gates with optional task-completion gate.
+- Claude Code fixture contract corpus, CLI/MCP failure-semantics tests,
+  dogfooding in this repository; 278 automated tests.
 
 ## Phase 2 — Project Intelligence
 
@@ -45,13 +58,13 @@ live in [Backlog](/backlog).
 
 - Hook enforcement integrations for more harnesses with per-harness caveats.
 - Worktree-aware conflict detection and explicit prune command.
-- Enforced integration setup (`kern integrate`) with doctor verification.
 
 ## Phase 4 — Efficiency and Continuity
 
-- Session recovery packs (handoffs, owned tasks, recent failures).
-- Quality gates with recorded execution evidence.
-- Measured token/overhead reporting and benchmarks with published methodology.
+- Automatic harness transcript token readers (explicit CLI/MCP measured usage
+  ingestion and recovery/quality gates shipped in v0.2.0).
+- Overhead reporting and broader multi-platform/multi-harness benchmarks with
+  published methodology.
 - Checkpoint retention and diff views.
 
 ## Phase 5 — Ecosystem

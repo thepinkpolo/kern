@@ -29,11 +29,11 @@
   `runtime_tested: false`, meaning no full model-driven hook session has been
   recorded; MCP transport/connection verification is reported separately below.
 
-## What Kern actually ships (v0.1.0)
+## What Kern actually ships (v0.2.0)
 
 | Harness | Kern integration shipped | Latest verification (2026-12-18) |
 | --- | --- | --- |
-| Claude Code 2.1.352 | Native hook adapter (`kern hook claude-code`), `kern integrate claude-code` config merge, MCP config snippet | MCP server added as local MCP server in an isolated config dir; `claude mcp list` reported `kern ... ✔ Connected`. Hook payload/response mapping covered by 18 unit tests and CLI integration tests; live hook execution inside a session **not yet recorded** |
+| Claude Code 2.1.352 | Native hook adapter (`kern hook claude-code`), `kern integrate claude-code` conflict-safe config merge, MCP config | MCP server added as local MCP server in an isolated config dir; `claude mcp list` reported `kern ... ✔ Connected`. Hook payload/response mapping covered by 19 unit tests, 4 fixture contract tests and CLI integration/failure-semantics tests (including auto-refresh); live hook execution inside a session **not yet recorded** |
 | Codex 0.179.0 (CLI/Desktop) | MCP server (manual `[mcp_servers.kern]`); no native hook adapter | `codex mcp list` / `mcp get` parsed an isolated config with `enabled`; no MCP health-check command exists; no live tool invocation performed |
 | OpenCode 2.6.3 | MCP server (manual `mcp.servers`); no native hook adapter | `opencode debug config --standalone` parsed the isolated config; `opencode mcp list` was unreliable in testing and did not show the server; no live invocation performed |
 | Claude Desktop, Gemini CLI, Cursor, Windsurf, Copilot, Cline, Roo Code, Kilo Code, Antigravity | MCP server can be configured per client docs; no Kern-native hook adapter or config writer | Not live-verified; only harness capabilities documented below |

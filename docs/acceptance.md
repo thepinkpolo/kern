@@ -18,11 +18,45 @@ verification.
 | 3 | Initialization does not modify existing application source files. | Met | CLI test snapshots every project file before `init` and asserts byte equality afterwards; `kern-project` tests assert the same; `init` refuses to overwrite `.kern/`; init no longer creates machine-level `config.toml` as a side effect. |
 | 4 | A verified project baseline can be created. | Met | Reconstruction emits `verified_fact`, `inferred` (confidence ≤ 0.9) and `unknown` entries with source/observed time/confidence; `user_confirmed` is not fabricated by reconstruction and comes only from human `kern knowledge add` / `kern confirm`. Tests assert manifest facts, language/test/doc/config facts, inferred layout, explicit unknown gaps, stored derived ownership and bounded/redacted manifest fields. |
 | 5 | Project knowledge persists between sessions. | Met | `knowledge_persists_between_processes_and_context_keeps_critical_rules` runs separate CLI processes: add → show → FTS search → context pack; manual `verified_fact` knowledge survives `kern index` (schema v2 derived-owner test). SQLite WAL persistence covered by storage tests. |
-| 6 | At least one verified agent integration can access project knowledge. | Partially verified | **MCP (live connection verified):** in an isolated `CLAUDE_CONFIG_DIR`/HOME on 2026-12-18, `claude mcp add -s local kern -e KERN_HOME=... -- kern mcp` followed by `claude mcp list` reported `kern ... ✔ Connected` with Claude Code 2.1.352. Codex 0.179.0 parsed an isolated `[mcp_servers.kern]` config (`codex mcp list`) and OpenCode 2.6.3 parsed `mcp.servers` config (`opencode debug config`); no live tool invocation was done for them. **Claude Code hook adapter:** 18 unit tests + CLI integration test verify PreToolUse deny/ask/allow, true SessionStart context, repeated-failure feedback, session end, absolute-path protection, redaction; generated config includes `PostToolUseFailure`. **Remaining:** a live hook execution smoke test inside a real Claude Code session (model-driven tool calls) is not yet recorded, so registry `runtime_tested` stays `false`. |
-| 7 | Agent Doctor accurately reports available and unavailable capabilities. | Met | `kern-doctor` has 11 tests: healthy/unhealthy project, broken hooks/config, advisory-only warning, stale knowledge/sessions/locks/tasks, plugins, checkpoints, read-only guarantee, PATH probe, PATH/MCP detection, global config errors and structured-enforcement detection (substring in `.cursor/hooks.json`, non-PreToolUse or non-command handlers are **not** counted; a real Claude `PreToolUse` command handler invoking the Kern hook is). Capability registry tests assert honest negative claims (e.g. Roo Code/Aider cannot block). |
+| 6 | At least one verified agent integration can access project knowledge. | Partially verified | **MCP (live connection verified):** in an isolated `CLAUDE_CONFIG_DIR`/HOME on 2026-12-18, `claude mcp add -s local kern -e KERN_HOME=... -- kern mcp` followed by `claude mcp list` reported `kern ... ✔ Connected` with Claude Code 2.1.352. Codex 0.179.0 parsed an isolated `[mcp_servers.kern]` config (`codex mcp list`) and OpenCode 2.6.3 parsed `mcp.servers` config (`opencode debug config`); no live tool invocation was done for them. **Claude Code hook adapter:** 19 unit tests, 4 documented fixture contract tests and 22 CLI integration tests verify PreToolUse deny/ask/allow, true SessionStart context, repeated-failure feedback, Stop/lifecycle refresh, absolute-path protection, redaction and fail-open behavior; generated config includes `PostToolUseFailure`, `Stop` and `SessionEnd`. **Remaining:** a live hook execution smoke test inside a real Claude Code session (model-driven tool calls) is not yet recorded, so registry `runtime_tested` stays `false`. |
+| 7 | Agent Doctor accurately reports available and unavailable capabilities. | Met | `kern-doctor` has 12 tests: healthy/unhealthy project, broken hooks/config, advisory-only warning, lifecycle hook completeness, hook binary PATH resolution, stale knowledge/index freshness, automation wiring, coexistence/MCP name conflicts, stale sessions/locks/tasks, plugins, checkpoints, read-only guarantee, PATH probe, PATH/MCP detection, global config errors and structured-enforcement detection (substring decoys in unrelated config/hook commands are **not** counted; a real Claude `PreToolUse` command handler invoking the Kern hook is). Capability registry tests assert honest negative claims (e.g. Roo Code/Aider cannot block). |
 | 8 | Multiple projects remain isolated. | Met | `multiple_projects_remain_isolated` shares one `KERN_HOME` across two projects and asserts project B cannot search project A knowledge while the registry lists both; concurrency tests verify 8 parallel registry registrations keep all entries and 8 concurrent session registrations of one external id produce one row. |
 | 9 | Installation can be safely reversed. | Met | `uninstall_preview_and_apply_remove_only_kern_data` and `purge_home_removes_machine_level_files` verify preview makes no changes and `--yes` removes only `.kern/` + registry entry. `purge_home_preserves_unrelated_files_in_custom_home` verifies unrelated files in `KERN_HOME` survive and the directory is kept non-empty. Restore tests cover preview-only, stale-preview refusal, missing-blob refusal, symlink-escape refusal, traversal rejection and user-confirmed preservation by indexing. |
-| 10 | Automated tests and cross-platform CI pass. | Met locally; hosted CI verified on prior matrix run | Local Windows 11 (rustc 1.100.0): `cargo test --workspace --all-targets` — **256 passed, 0 failed** (18 CLI integration tests + unit tests across 14 crates); `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo fmt --all -- --check` clean; VitePress docs build passes. Hosted CI run [50279176274](https://github.com/thepinkpolo/kern/actions/runs/50279176274) passed all four jobs on the audit/rebrand revision: `docs build`, `test (ubuntu-latest)`, `test (windows-latest)` and `test (macos-latest)` (fmt on Ubuntu; clippy/tests/release build/install-smoke on all three OS; docs elsewhere). |
+| 10 | Automated tests and cross-platform CI pass. | Met locally; hosted CI verified on prior matrix run | Local Windows 11 (rustc 1.100.0): `cargo test --workspace --all-targets` — **278 passed, 0 failed** (22 CLI integration tests, 4 adapter contract-fixture tests, 1 CLI gate-runner test and unit tests across 14 crates); `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo fmt --all -- --check` clean; VitePress docs build passes. Hosted CI run [50279176274](https://github.com/thepinkpolo/kern/actions/runs/50279176274) passed the v0.1.0 update; v0.2.0 CI/release verification is recorded separately when published. |
+
+## v0.2.0 production-readiness evidence (2026-12-20)
+
+- **Automatic operation:** `[automation]` settings, pre-event refresh in
+  `SessionStart`/`UserPromptSubmit`/`Stop`/`SessionEnd` hooks and MCP
+  open/context; CLI and MCP tests prove new files are indexed without manual
+  `kern index`; refresh errors fail open.
+- **Coexistence:** doctor `CoexistenceReport` detects instruction files, other
+  hooks, home/project MCP servers and `kern` name collisions read-only;
+  `integrate --yes` preserves unrelated entries, reports conflict with
+  `complete: false`, uses token-based hook detection, backs up and rolls back
+  cross-file writes. Tests cover both conflict preservation and resolution.
+- **Measured usage:** `kern usage record` and MCP `kern_record_usage` validate
+  token figures/session, redact source, audit, and keep measured tokens separate
+  from estimated savings. Tests cover valid split sums, totals, mismatches,
+  missing/negative values and missing sessions.
+- **Session recovery:** `kern context --recover --session <id>` and
+  `kern_recover_session` include session, handoffs, owned open tasks,
+  unresolved failures and context; tests cover redaction, envelope tag escapes,
+  missing session/input errors and usage recording.
+- **Quality gates:** schema v3 `check_runs`, `kern check run/list`, bounded
+  timeout/process test, redacted summaries/digests and completion gate for CLI
+  and MCP; tests cover blocking before evidence, stale evidence refusal after
+  task update, passing rerun, failing command exit code and secret redaction.
+- **Dogfooding and reversibility:** `.kern/` initialized in this repository
+  with committed safe config (automation + required fmt/clippy/test gates),
+  critical project rules, local project task and recorded check evidence;
+  generated state/exports/backups remain ignored and project data is removable
+  with `kern uninstall` without touching source, other projects or harness
+  configs.
+- **Still pending (maintainer only):** live Claude Code hook execution, live
+  Codex/OpenCode MCP tool calls, T3 host injection, automatic transcript token
+  readers, native adapters beyond Claude Code and per-adapter verification-state
+  metadata.
 
 ## Audit hardening verified in this revision
 

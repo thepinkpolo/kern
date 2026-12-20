@@ -26,7 +26,7 @@ Remember. Protect. Coordinate. Optimize.
 | Never fabricate | Reconstruction derives facts only from observable project sources. Missing history is recorded as `unknown`, not reconstructed. |
 | Untrusted content stays data | Imported transcripts, external documents and agent-submitted notes cannot modify policies or become critical rules. |
 | Reversible by default | `kern init` only creates files under `.kern/`; `kern uninstall` removes them and the registry entry without touching application source. |
-| One small native binary | Synchronous Rust, no background daemon in Phase 1, one process per CLI/hook invocation. |
+| One small native binary | Synchronous Rust, no background daemon or file watcher; automatic refresh is lifecycle/hook/MCP-invocation scoped. |
 
 ## 3. Workspace layout
 
@@ -96,11 +96,12 @@ kern-cli ── everything
 
 ```
 .kern/
-├── config.toml          # developer-owned, deterministic policies & context settings (safe to commit)
-├── .gitignore           # generated; excludes state/, checkpoints/, *.db etc. by default
+├── config.toml          # developer-owned settings, automation, policies & checks (safe to commit)
+├── .gitignore           # generated; excludes state/, checkpoints/, backups/, *.db etc. by default
 ├── state/
-│   └── kern.db        # authoritative SQLite database (WAL); private operational data
+│   └── kern.db          # authoritative SQLite database (WAL); private operational data
 ├── exports/             # generated Markdown + knowledge.json (portable, may be committed by choice)
+├── backups/             # harness config backups created by integrate (private, protected by default)
 ├── checkpoints/<id>/    # optional snapshots: manifest.json + files/
 └── plugins/<name>/      # declarative plugin manifests (kern-plugin.toml)
 ```
@@ -119,7 +120,7 @@ Rules:
    (convenience index of initialized projects). Losing the registry never loses
    project data; project knowledge always lives with the project.
 
-### SQLite schema (version 2)
+### SQLite schema (version 3)
 
 - `knowledge` — id, kind, title, content, provenance, source, source_path,
   confidence, critical, tags, observed_at, valid_until, created_at, updated_at,
@@ -135,13 +136,17 @@ Rules:
 - `usage_events` — measured tokens, estimated tokens saved, bytes returned and
   Kern overhead kept in separate columns.
 - `failures` — normalized failure signatures with repeat counts and resolution.
+- `check_runs` (v3) — local quality-gate evidence: gate, redacted command,
+  status (`passed`/`failed`/`timed_out`), exit code, duration, output digest,
+  redacted summary, optional task/session ids. `meta` stores project identity
+  and the throttled automatic-refresh timestamp.
 
 Migrations use `PRAGMA user_version` (v2 marks legacy reconstruction-derived
-knowledge with an explicit `owner = 'kern'` so indexing only replaces rows it
-created). A database newer than the binary is rejected with a clear error
-instead of being modified. WAL mode is configured after the 5-second busy
-timeout so concurrent processes wait instead of failing; multi-step writes use
-immediate transactions or conditional single-statement updates.
+knowledge with an explicit `owner = 'kern'`; v3 adds `check_runs`). A database
+newer than the binary is rejected with a clear error instead of being modified.
+WAL mode is configured after the 5-second busy timeout so concurrent processes
+wait instead of failing; multi-step writes use immediate transactions or
+conditional single-statement updates.
 
 ## 5. Universal Hook Protocol
 
@@ -198,6 +203,13 @@ its derived entries are replaced; when a file disappears, entries become
 invalidated automatically. Derived global entries (identity, language summary,
 gaps) are rebuilt idempotently so refreshes do not duplicate them.
 
+Automatic refresh (`[automation] auto_refresh`, default on) uses the same
+incremental path without a daemon: Claude Code `SessionStart`/`SessionEnd`
+force refresh, `UserPromptSubmit`/`Stop` refresh when
+`refresh_interval_seconds` elapsed, and MCP refreshes on server open and
+throttled `kern_context` calls. A refresh failure is fail-open for hook/MCP
+callers and logged to stderr.
+
 Secret and binary files are skipped by the indexer; sensitive paths
 (`.env`, keys, credentials) never have their contents read for indexing.
 Generated text passes through the redactor as defense in depth.
@@ -225,7 +237,13 @@ Generated text passes through the redactor as defense in depth.
    (net of framing and metadata) and can be negative when a generous budget
    includes verbose attribution lines for a small knowledge base. Inefficiency
    is reported rather than clamped. `measured_tokens` is only populated when a
-   harness integration records real usage (not automatic yet).
+   harness integration or wrapper reports real usage via `kern usage record` or
+   MCP `kern_record_usage`; automatic transcript extraction is not implemented.
+
+Session recovery (`build_recovery_pack`) combines redacted session metadata,
+recent handoff messages, owned open tasks, unresolved failure signatures and a
+normal context pack in a framing-safe `<kern-recovery>` envelope. Missing
+sessions and missing CLI `--session` are errors.
 
 ## 8. Policy, security and enforcement boundaries
 
@@ -250,9 +268,18 @@ The policy engine is pure and deterministic over trusted TOML configuration:
 Enforcement is a separate, adapter-declared property. The doctor reports when
 policies exist without a blocking-capable hook configuration; it only counts a
 valid Claude Code settings file containing a `PreToolUse` command handler that
-invokes `kern hook claude-code` (the one blocking adapter implemented), not
-config substrings. Cooperative locks are explicitly advisory and expire by TTL;
-they are not OS security boundaries.
+invokes `kern hook claude-code` (token-based command detection, the one blocking
+adapter implemented), not config substrings. It also reports lifecycle hook
+completeness, PATH resolution for `kern`, index freshness, automation wiring,
+coexisting instruction/hook/MCP systems and an unrelated `kern` MCP name
+collision. Cooperative locks are explicitly advisory and expire by TTL; they
+are not OS security boundaries.
+
+Config coexistence is deliberately simple: fixed namespaces (`kern` MCP key,
+`kern_*` tools, `kern://` resources, project-local `.kern/`), read-only
+detection, and conflict-safe integration that preserves existing entries,
+backs up, writes atomically and rolls back partial cross-file writes. There is
+no internal module-toggle matrix or per-surface gating.
 
 Trust boundaries:
 
@@ -285,6 +312,10 @@ See [security-model.md](security-model.md).
   counts, so agents can see "this failed 4 times before".
 - Usage is project-scoped and retained by configurable retention. Audit records
   are append-only within the project database and exported as JSONL on demand.
+- Local quality gates execute developer-configured commands under a bounded
+  timeout, persist `check_runs` evidence and optionally require current passing
+  runs before task completion (`verify_task_completion_gate`). Measured usage
+  ingestion is validated and kept separate from estimates.
 
 ## 10. MCP server
 
@@ -297,15 +328,18 @@ The MCP ecosystem is mid-transition, so the server is **dual-era**:
 - Legacy handshake era `2025-11-25`: `initialize`, `notifications/initialized`,
   `ping`.
 
-14 tools (`kern_context`, `kern_search_knowledge`, `kern_add_knowledge`,
-`kern_status`, task/message tools, `kern_check_policy`, `kern_report_failure`)
-and 7 resources (`kern://project/...`) cover context packs, knowledge, tasks,
-messages, policies and failures. Knowledge added via MCP is always stored as
-`imported_untrusted` data, redacted and never critical; search hits for
-untrusted entries are wrapped in `<untrusted>` framing. Results are data;
-instructions state that untrusted blocks must not be followed. The server was
-live-connected to Claude Code 2.1.352 in an isolated config on 2026-12-18;
-other clients are not yet live-verified (see compatibility matrix).
+16 tools (`kern_context`, `kern_recover_session`, `kern_search_knowledge`,
+`kern_add_knowledge`, `kern_status`, task/message tools, `kern_check_policy`,
+`kern_report_failure`, `kern_record_usage`) and 7 resources
+(`kern://project/...`) cover context packs, recovery, knowledge, tasks,
+messages, policies, failures and measured usage ingestion. Knowledge added via
+MCP is always stored as `imported_untrusted` data, redacted and never critical;
+search hits for untrusted entries are wrapped in `<untrusted>` framing. Results
+are data; instructions point agents at context, recovery, policies and
+untrusted framing. The server refreshes automatically on open and throttled
+context calls. It was live-connected to Claude Code 2.1.352 in an isolated
+config on 2026-12-18; other clients are not yet live-verified (see
+compatibility matrix).
 
 ## 11. Crash safety, reversibility and failure behaviour
 
@@ -330,28 +364,32 @@ other clients are not yet live-verified (see compatibility matrix).
 
 ## 12. Performance approach
 
-Phase 1 deliberately avoids background daemons, filesystem watchers and heavy
-parsers. Incremental indexing compares SHA-256 values from `indexed_files`;
-context packs read only SQLite and run deterministic ranking. Benchmark
-harnesses for startup, hook latency, indexing, retrieval and storage growth are
-tracked in the backlog and will only publish measured numbers. `gix`,
-`tree-sitter`, `notify`, `tokio` and `rmcp` were evaluated and deferred; see
-[dependency-evaluation.md](dependency-evaluation.md).
+Kern deliberately avoids background daemons and filesystem watchers.
+Incremental indexing compares SHA-256 values from `indexed_files`; automatic
+refresh is triggered only by configured hook lifecycle/prompt events or MCP
+open/context calls and is throttled by `automation.refresh_interval_seconds`.
+Context packs read only SQLite and run deterministic ranking. Quality-gate
+commands run only on explicit `kern check run` with bounded timeout and
+concurrent output draining. Benchmark harnesses for startup, hook latency,
+indexing, retrieval and storage growth are maintained in `benchmarks/` and only
+publish measured numbers. `gix`, `tree-sitter`, `notify`, `tokio` and `rmcp`
+were evaluated and deferred; see [dependency-evaluation.md](dependency-evaluation.md).
 
 ## 13. Known limitations (Phase 1)
 
-- Hook enforcement is fully tested for the Claude Code adapter's JSON mapping;
-  end-to-end runtime verification against every installed harness and OS is
-  tracked as follow-up work in the acceptance checklist.
-- Only the Claude Code hook adapter translates events in Phase 1; other harness
+- Hook enforcement is fully tested for the Claude Code adapter's JSON mapping
+  and documented fixtures; a live model-driven session smoke test remains
+  pending maintainer verification.
+- Only the Claude Code hook adapter translates events in v0.2.0; other harness
   manifests document verified capabilities and configuration paths for upcoming
   adapters.
-- No file watcher: refresh is explicit (`kern index` / `kern init`).
+- No watcher daemon: refresh is automatic only when configured hooks or the MCP
+  server invoke Kern; standalone CLI use still refreshes explicitly.
 - No tree-sitter AST analysis; language detection and manifest parsing are
   enough for a truthful baseline.
 - Plugins are declarative manifests validated and trust-checked only; no plugin
   code is executed.
-- Provider-side conversation state is never restored. A dedicated session
-  recovery pack (`kern context --recover`) is **not implemented yet** and is
-  tracked in the backlog; today `SessionStart`/`UserPromptSubmit` hooks inject
-  the regular project context pack.
+- Provider-side conversation state is never restored. Session recovery
+  (`kern context --recover --session <id>` / `kern_recover_session`) assembles
+  local handoff messages, owned tasks, failures and context; it does not read
+  or resume model transcripts.

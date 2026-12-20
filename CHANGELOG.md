@@ -3,6 +3,74 @@
 All notable changes to Kern are documented in this file. The project follows a
 phase-based roadmap; versions are pre-1.0.
 
+## [0.2.0] — Production-readiness: automation, coexistence, recovery and quality gates (2026-12-20)
+
+### Added
+
+- **Automatic operation:** `[automation] auto_refresh` (default on) and
+  `refresh_interval_seconds` (default 60). `SessionStart`/`SessionEnd` hooks
+  force refresh; `UserPromptSubmit`/`Stop` hooks and MCP `kern_context` refresh
+  when the interval elapsed; MCP server open force-refreshes. Uses the same
+  transactional incremental index/redacted export path as `kern index`.
+  `Stop` is now registered by generated Claude Code hook snippets.
+- **Self-maintaining doctor:** structured hook-event coverage (lifecycle
+  completeness), SHA-256 index freshness (`index_stale`/`index_fresh`),
+  automation wired/not-wired diagnostics, hook binary-on-PATH warning, and
+  `kern_binary_not_on_path`.
+- **Coexistence:** `DoctorReport.coexistence` with fixed namespaces (`kern` MCP
+  key, `kern_*` tools, `kern://` resources) and read-only detection of project/
+  home MCP configs, instruction files, existing hook handlers and other
+  memory-MCP servers. An unrelated MCP server already named `kern` is reported
+  as a conflict without exposing args; doctor reports hidden details.
+- **Conflict-safe integration:** `kern integrate claude-code --yes` now uses
+  token-based Kern hook detection (quoted paths supported; substring decoys
+  rejected), validates both files before writing, backs up changed files,
+  prepares both JSON documents in memory, writes atomically and rolls back
+  `.mcp.json` if the settings write fails. Existing non-Kern `mcpServers.kern`
+  entries are preserved and reported with `conflicts` / `complete: false`.
+- **Measured usage ingestion:** `kern usage record --operation ... --input-tokens
+  --output-tokens --measured-tokens --session --source --details` and MCP tool
+  `kern_record_usage` (16 tools total). Strict validation (non-negative,
+  required figure, measured must equal input+output when both supplied,
+  registered session); measured tokens never mix with estimated savings;
+  source/details redacted and audited.
+- **Session recovery:** `kern context --recover --session <ID>` and MCP
+  `kern_recover_session` build a redacted `<kern-recovery>` bundle combining
+  session identity, recent handoff messages, owned open tasks, unresolved
+  failures and a budgeted context pack; framing tags escaped, missing session
+  and missing `--session` rejected clearly.
+- **Quality gates:** `[checks]` config (`require_for_task_completion`,
+  `timeout_seconds`, `[[checks.gates]]` name/command), schema v3 `check_runs`
+  migration and storage APIs, `kern check run [--gate] [--task] [--session]`
+  and `kern check list`. Gates run locally via the platform shell with bounded
+  timeout, concurrent output draining, redacted summary, SHA-256 output digest,
+  audit record and exit code 1 on failure. Optional completion gate requires a
+  current passing run per configured gate for CLI and MCP task completion.
+- **Security hardening:** `.kern/backups/**` is protected by default policy;
+  generated `.kern/.gitignore` ignores `backups/`; registry lock retries
+  transient Windows sharing errors during concurrent init.
+- **Testing:** documented synthetic Claude Code contract fixtures + 4 contract
+  integration tests (normalization, response shapes, schema drift tolerant
+  degradation, token-based command detection); CLI hook fail-open/auto-refresh
+  integration test; CLI quality-gate, usage and recovery integration tests;
+  MCP recovery/usage/auto-refresh tests; storage/context/doctor unit tests.
+  Total **278 automated tests** (22 CLI integration, 4 adapter contract
+  fixtures) with fmt/clippy clean.
+- **Dogfooding:** this repository is initialized with `.kern/` (tracked safe
+  config with automation, required fmt/clippy/test gates and approval rules for
+  harness CLIs), critical project knowledge and a tracked local task; remains
+  reversible with `kern uninstall`.
+
+### Known follow-ups
+
+- Live Claude Code hook execution, Codex/OpenCode live MCP calls and T3 MCP
+  host injection remain pending maintainer live verification; no automated test
+  starts a model session or makes model/API requests.
+- Automatic harness transcript readers for measured usage, native adapters
+  beyond Claude Code, per-adapter verification-state metadata, HTTP MCP
+  transport, plugin runtime and broader multi-harness benchmarks remain in the
+  backlog.
+
 ## [0.1.0] — Phase 1 Foundation (2026-12-18)
 
 ### Added

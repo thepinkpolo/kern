@@ -59,3 +59,19 @@ handoff/messages/locks, hook fixture simulations, MCP legacy+modern protocol
 simulation, checkpoint preview/apply, concurrent writes, `integrate --print`
 non-writing, usage accounting, exports, uninstall/purge, and unchanged real
 harness config hashes). No model or API request was made.
+
+Local deterministic verification completed again on 2026-12-20 against the
+release `kern 0.2.0` binary in an isolated temporary project and temporary
+`KERN_HOME`: **44 checks passed** — schema v3 migration, source immutability,
+automatic SessionStart refresh (indexed file + audit), doctor index-fresh/
+automation-wired/coexistence diagnostics, quality-gate enforcement before and
+after passing evidence (redacted output), redacted session recovery with
+handoff/task/context, measured usage ingestion (sum and mismatch rejection),
+conflict-safe integration (existing non-Kern `kern` MCP entry preserved;
+resolved merge; lifecycle hooks), MCP legacy+modern handshake with 16 tools
+including `kern_record_usage`/`kern_recover_session`, and uninstall/purge
+leaving source and temp harness configs intact while real harness config hashes
+and the real `KERN_HOME` tree stayed unchanged. No model or API request was
+made. Automated CI adds 278 deterministic tests (unit, fixture contract,
+subprocess and CLI integration); live model-session checks below remain
+pending maintainer verification only.

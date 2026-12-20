@@ -34,13 +34,15 @@ already exists. `--no-index` skips scanning/knowledge creation.
 ### `kern doctor`
 
 Read-only diagnostics. Opens the database with SQLite read-only flags and never
-writes. Reports environment, project config, DB schema/integrity/FTS5,
-knowledge staleness/age, index status, exports, sessions/locks/tasks conflicts,
-retention drift, plugin manifests, checkpoint manifests, broken hook/config
-JSON/TOML, installed harness CLIs, and whether policy rules are backed by a
-structured Claude Code `PreToolUse` command hook invoking `kern hook
-claude-code` (substrings in unrelated config files are not counted). Exits 1
-if any diagnostic has severity `error`.
+writes. Reports environment, project config, DB schema v3/integrity/FTS5,
+knowledge staleness/age, SHA-256 index freshness (`index_stale` when the
+working tree differs), exports, sessions/locks/tasks conflicts, retention
+drift, plugin manifests, checkpoint manifests, broken hook/config JSON/TOML,
+installed harness CLIs, structured Claude Code hook events (including lifecycle
+coverage and whether `kern` resolves on PATH), automation wiring,
+coexistence overlaps and MCP `kern` name collisions, and whether policy rules
+are backed by a structured Claude Code `PreToolUse` command hook invoking
+`kern hook claude-code`. Exits 1 if any diagnostic has severity `error`.
 
 ### `kern status`
 
@@ -50,9 +52,11 @@ usage summary.
 
 ### `kern index [--rebuild]`
 
-Incremental refresh of the file index and derived knowledge; updates exports.
-`--rebuild` re-derives all derived knowledge (user-confirmed knowledge is
-preserved).
+Manual incremental refresh of the file index and derived knowledge; updates
+exports. After one-time hook/MCP integration, normal operation refreshes
+automatically (subject to `[automation]` settings), so this is mainly for
+explicit control/rebuilding. `--rebuild` re-derives all derived knowledge
+(user-confirmed knowledge is preserved).
 
 ### `kern export`
 
@@ -70,7 +74,7 @@ Other projects' own `.kern/` directories are untouched.
 
 ## Context and knowledge
 
-### `kern context [--query TEXT] [--max-tokens N] [--session ID] [--show-meta]`
+### `kern context [--query TEXT] [--max-tokens N] [--session ID] [--recover] [--show-meta]`
 
 Prints a context pack: critical rules section (never omitted) followed by
 ranked, budgeted project knowledge. Human mode prints only the pack text;
@@ -78,6 +82,13 @@ ranked, budgeted project knowledge. Human mode prints only the pack text;
 omitted items, overhead bytes, baseline tokens, estimated savings, usage
 recorded flag). Records a `context.pack` usage event with an explicit
 **estimate** of savings and Kern overhead bytes. `--max-tokens` minimum is 64.
+
+With `--recover --session ID`, prints a redacted `<kern-recovery>` bundle
+combining session metadata, recent handoff messages addressed to the session
+(plus broadcasts), its owned non-terminal tasks, unresolved project failures and
+a normal budgeted context pack. `--json` emits a `RecoveryPack` object. Missing
+sessions and `--recover` without `--session` are errors; dynamic text is
+redacted and escaped so it cannot close the framing envelope.
 
 ### `kern knowledge list [--kind KIND] [--provenance PROV] [--critical] [--tag TAG] [--fresh] [--limit N]`
 
@@ -153,7 +164,10 @@ Registering again with the same `harness` + `external_id` resumes the session.
 - `kern tasks claim TASK_ID --session SESSION`
 - `kern tasks release TASK_ID --session SESSION`
 - `kern tasks complete TASK_ID --evidence TEXT [--session SESSION]`
-  — evidence is mandatory; unfinished dependencies block completion.
+  — evidence is mandatory; unfinished dependencies block completion. When
+  `checks.require_for_task_completion` is true and gates are configured, every
+  configured gate must also have a passing recorded run for this task newer
+  than the task's last update (see `kern check run --task TASK_ID`).
 - `kern tasks status TASK_ID STATUS [--session SESSION] [--note TEXT]`
   — `open`, `in_progress`, `blocked`, `abandoned` (`done` requires `complete`).
 - `kern tasks update TASK_ID [--description TEXT] [--priority P] [--file PATH]... [--session SESSION]`
@@ -191,13 +205,27 @@ kept as-is. Locks are cooperative and expire by TTL (default
   events and ended sessions.
 - `kern audit export [--limit N] [--outcome ...] [--action ...] [--since TS] [--output FILE] [--force]`
   — JSON Lines to stdout or a file (refuses existing files without `--force`).
-- `kern usage summary [--since TS]` - separates measured tokens (only when a
-  harness integration records them; not automatic yet), signed estimated
-  tokens saved (each context estimate is already net of framing overhead),
-  bytes returned, Kern overhead bytes, and the sum of signed net estimates.
-  Negative estimates are reported when a generous budget includes more metadata
-  than the compact baseline dump.
+- `kern usage summary [--since TS]` - separates measured tokens (reported via
+  `kern usage record` / MCP `kern_record_usage`; automatic transcript extraction
+  is not implemented), signed estimated tokens saved (each context estimate is
+  already net of framing overhead), bytes returned, Kern overhead bytes, and the
+  sum of signed net estimates. Negative estimates are reported when a generous
+  budget includes more metadata than the compact baseline dump.
 - `kern usage list [--limit N] [--since TS]`
+- `kern usage record --operation NAME [--session ID] [--input-tokens N] [--output-tokens N] [--measured-tokens N] [--source TEXT] [--details JSON]`
+  — records measured token usage reported by a harness/wrapper. At least one
+  token figure is required; values must be non-negative; `--measured-tokens`
+  must equal input+output when both are given; a supplied session must exist.
+  Source/details are redacted; measured tokens are stored separately from
+  estimated savings and audited as `usage.record`.
+- `kern check run [--gate NAME] [--task TASK_ID] [--session SESSION]`
+  — executes configured `[[checks.gates]]` commands locally via the platform
+  shell with `checks.timeout_seconds`, records schema v3 `check_runs` evidence
+  (status, exit code, duration, redacted/truncated output summary, SHA-256 of
+  raw output), audits `check.run` and exits 1 if any selected gate failed or
+  timed out. With `--task`, evidence is attached to that task.
+- `kern check list [--gate NAME] [--task TASK_ID] [--limit N]`
+  — lists recorded gate evidence newest first.
 - `kern failures list [--all] [--limit N]` — failure signatures ordered by
   repeat count with sample output.
 - `kern failures resolve SIGNATURE`
@@ -230,18 +258,48 @@ Plugins are disabled by default and require explicit `plugins.trusted` entries.
 ### `kern integrate claude-code [--print | --yes]`
 
 Prints `.claude/settings.json` hook and `.mcp.json` snippets, or with `--yes`
-merges them into existing JSON files without dropping unrelated keys, backing
-up modified existing files under `.kern/backups/integrate-<timestamp>/`.
-Re-running is idempotent. Invalid existing JSON aborts without modifying files.
+merges them into existing JSON files without dropping unrelated keys or hooks,
+backing up modified existing files under `.kern/backups/integrate-<timestamp>/`.
+Re-running is idempotent. Both files and shapes are validated before any write;
+changed files are written atomically and `.mcp.json` is rolled back if the
+settings write fails. An existing `mcpServers.kern` entry that does not invoke
+`kern mcp` is preserved and reported in `conflicts` (`complete: false`), never
+overwritten. Generated hooks include lifecycle `SessionStart`, `Stop` and
+`SessionEnd` for automatic maintenance.
 
 ### `kern mcp [--session SESSION]`
 
 Runs the dual-era MCP stdio server (see [MCP Server](/guide/mcp)). Requires an
-initialized project; stdout is reserved for protocol messages.
+initialized project; stdout is reserved for protocol messages. Opens fresh
+knowledge automatically (forced at server open, throttled on `kern_context`) so
+MCP-only harnesses do not need manual `kern index` calls.
 
 ### `kern hook claude-code`
 
 Hook entry point: reads a Claude Code hook JSON payload from stdin and writes
-the harness response (if any) to stdout. Runtime problems are reported on
-stderr and exit 0 (fail-open so agents are not broken); unknown adapter names
-exit 1 when invoked directly.
+the harness response (if any) to stdout. Runtime problems, malformed input,
+unknown future events and broken project config are reported on stderr and exit
+0 (fail-open so agents are not broken); unknown adapter names exit 1 when
+invoked directly. `SessionStart`/`SessionEnd` force an automatic refresh and
+`UserPromptSubmit`/`Stop` refresh when the interval elapsed; failures of the
+refresh itself also fail open.
+
+## Configuration additions (v0.2.0)
+
+```toml
+[automation]
+auto_refresh = true            # default
+refresh_interval_seconds = 60  # throttle for prompt/stop/MCP context refresh
+
+[checks]
+require_for_task_completion = false # set true to require gate evidence
+timeout_seconds = 300               # 1..=3600 per gate
+
+[[checks.gates]]
+name = "test"
+command = "cargo test --workspace --all-targets"
+```
+
+`checks.gates` replaces the default empty `gates = []` value when defining
+gates; gate names must be unique and commands non-empty. Commands are trusted
+developer configuration and run only on explicit `kern check run`.

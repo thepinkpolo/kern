@@ -85,8 +85,14 @@ kern context --query "how is the project structured?"
 
 ## Daily workflow
 
+After a one-time `kern integrate claude-code --yes` (or MCP configuration for
+another client), normal agent work refreshes the index automatically: session
+lifecycle hooks force refresh, prompt/stop hooks and MCP `kern_context` refresh
+under the configured throttle. The commands below remain available for explicit
+control, audit and troubleshooting:
+
 ```bash
-# Refresh after source changes (incremental by SHA-256; no watcher daemon)
+# Optional explicit refresh (incremental by SHA-256; no watcher daemon)
 kern index
 
 # Record a human-confirmed critical rule (always included in context packs)
@@ -107,6 +113,17 @@ S=$(kern --json sessions register --harness claude-code --external-id my-session
 kern tasks add "Implement parser" --file src/parser.rs --session "$S"
 kern tasks list
 kern locks acquire src/parser.rs --session "$S" --reason "editing"
+
+# Record measured harness usage (kept separate from context estimates)
+kern usage record --operation claude-code.turn --session "$S" \
+  --input-tokens 1200 --output-tokens 300 --source "wrapper"
+
+# Recover context after a handoff/interruption (redacted, framed as data)
+kern context --recover --session "$S" --query "continue parser work"
+
+# Run configured local quality gates and attach evidence to a task
+kern check run --task TASK_ID --session "$S"
+kern check list --task TASK_ID
 ```
 
 See the [CLI Reference](/guide/cli) for every command.
@@ -137,11 +154,19 @@ More clients and all MCP tools/resources: [MCP Server](/guide/mcp).
 ### Claude Code hooks
 
 `kern integrate claude-code --yes` adds `PreToolUse`, `SessionStart`,
-`UserPromptSubmit`, `PostToolUse` and `SessionEnd` hooks that call
-`kern hook claude-code`. Blocking policy decisions, context injection,
-repeated-failure feedback and session tracking then happen through the
-documented Claude Code hook mechanism. Details and caveats:
-[Claude Code Integration](/guide/claude-code).
+`UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure`, `Stop` and `SessionEnd`
+hooks that call `kern hook claude-code`. Blocking policy decisions, context
+injection, repeated-failure feedback, session tracking and automatic refresh
+then happen through the documented Claude Code hook mechanism. Existing
+unrelated hooks and MCP servers are preserved; an unrelated server already
+named `kern` is reported as a conflict and never overwritten. Details and
+caveats: [Claude Code Integration](/guide/claude-code).
+
+For MCP-only harnesses, configure the `kern` MCP server once; server
+instructions tell the agent to call `kern_context` before work and
+`kern_recover_session` when taking over. The MCP server refreshes the index
+automatically on open and on throttled context calls. No background daemon is
+started.
 
 ## Configuration
 
@@ -160,8 +185,25 @@ trusted = []
 ```
 
 Project-level `.kern/config.toml` (created by `init`) contains context
-budgets, index excludes, deterministic policy lists/rules, retention and
-coordination TTLs. Invalid patterns or rules fail loudly at load time.
+budgets, index excludes, deterministic policy lists/rules, retention,
+coordination TTLs, `[automation]` refresh settings and `[checks]` quality
+gates. Invalid patterns, rules, gate names/commands or timeouts fail loudly at
+load time. Older configs that predate `[automation]`/`[checks]` load with safe
+defaults (automatic refresh on, 60s throttle, no gates, completion gate off).
+
+```toml
+[automation]
+auto_refresh = true
+refresh_interval_seconds = 60
+
+[checks]
+require_for_task_completion = true
+timeout_seconds = 300
+
+[[checks.gates]]
+name = "test"
+command = "cargo test --workspace --all-targets"
+```
 
 ## Safe uninstall
 
@@ -174,8 +216,10 @@ kern uninstall --yes --purge-home  # also removes recognized Kern files in ~/.ke
 Application source files are never touched. `--purge-home` removes only
 recognized Kern files (`config.toml`, `registry.json`, temp/lock entries) and
 preserves any unrelated files in `KERN_HOME`; the directory is removed only if
-empty. Generated exports in `.kern/exports/` are removed with `.kern/`; copy
-them out first if you want to keep them.
+empty. Generated exports, checkpoints, backups and state in `.kern/` are removed
+with `.kern/`; copy anything you want to keep first. Harness configs merged by
+`kern integrate` are not modified by `uninstall` (remove those hook/MCP entries
+manually if desired; backups are under `.kern/backups/`).
 
 ## Isolated experiments
 

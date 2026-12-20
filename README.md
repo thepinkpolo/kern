@@ -45,11 +45,17 @@ More options (version pinning, custom prefix, uninstall): [Installation guide](d
 ```bash
 cd /path/to/your/project
 kern init                                  # scans the project; never edits source
-kern doctor                                # read-only health & integration check
+kern integrate claude-code --print         # review hooks + MCP snippets
+kern integrate claude-code --yes           # merge once (backups + conflict-safe)
+kern doctor                                # read-only health & coexistence check
 kern context --query "how is storage structured?"
-kern integrate claude-code --print         # Claude Code hook + MCP snippets
 kern mcp                                   # MCP stdio server for any MCP client
 ```
+
+After the one-time integration, hooks refresh the index and inject context
+automatically at session/prompt boundaries and MCP-only clients refresh on
+server open/context calls — no routine manual `kern index` is required. Manual
+commands remain for explicit control, auditing and troubleshooting.
 
 `kern init` creates only `.kern/` inside your project (and updates the machine
 registry in `~/.kern`). It never modifies application source, your root
@@ -57,34 +63,35 @@ registry in `~/.kern`). It never modifies application source, your root
 
 ```text
 .kern/
-├── config.toml        # developer-owned settings & deterministic policies (safe to commit)
-├── .gitignore         # excludes state/, checkpoints/, databases, logs by default
-├── state/kern.db      # authoritative SQLite + FTS5 database (private)
+├── config.toml        # developer-owned settings, automation, policies & checks (safe to commit)
+├── .gitignore         # excludes state/, checkpoints/, backups/, databases, logs
+├── state/kern.db      # authoritative SQLite + FTS5 database (private, schema v3)
 ├── exports/           # generated Markdown + knowledge.json (portable, opt-in)
+├── backups/           # integration config backups (private, protected)
 ├── checkpoints/       # optional recovery snapshots
 └── plugins/           # declarative plugin manifests (never executed)
 ```
 
 ## What Kern does
 
-| Pillar | What you get today (v0.1.0) |
+| Pillar | What you get today (v0.2.0) |
 | --- | --- |
-| **Remember** | Initializes existing projects with or without Git; reconstructs a verified baseline from manifests, files, tests, docs and configs; labels `verified_fact`, `inferred`, `user_confirmed`, `unknown` and `imported_untrusted`; records explicit gaps; SQLite + FTS5 storage; incremental SHA-256 index; Markdown + `knowledge.json` exports. |
-| **Deliver** | Task-relevant, budgeted context packs; FTS5 relevance + kind/provenance/freshness ranking; **critical rules are never omitted**; untrusted content is framed as data; omitted-item reasons. |
-| **Optimize** | Measured tokens and estimated savings are separate; estimates are signed, net of Kern's own framing overhead (which is reported separately); incremental analysis; repeated-failure signatures with feedback. |
-| **Protect** | Deterministic TOML policies for protected paths, restricted/approval commands, restricted dependencies and explicit rules; path/wrapper-aware command matching; secret redaction; sensitive files are never indexed; imported content cannot alter policy or become critical. |
-| **Coordinate** | Session registration and heartbeats; tasks with ownership, dependencies and mandatory completion evidence; handoffs; project-scoped messages; shared/exclusive expiring cooperative locks; duplicate-title and overlapping-file detection. |
-| **Continue** | Atomic checkpoints of indexed files; preview-first, rollback-safe restore with path and SHA-256 checks; audit trail with retention pruning and JSONL export; repeated failure tracking. |
-| **Diagnose** | Read-only `kern doctor`: harness CLIs, config syntax, structured Claude Code hook detection, missing MCP setup, stale knowledge/sessions/locks/tasks, plugin/checkpoint validity. |
-| **Extend** | Universal Hook Protocol v1; capability registry for 14 harness ids (15 documented surfaces); native Claude Code hook adapter + safe config merge; dual-era MCP stdio server; declarative plugin manifest validation/trust. |
+| **Remember** | Initializes existing projects with or without Git; reconstructs a verified baseline from manifests, files, tests, docs and configs; labels `verified_fact`, `inferred`, `user_confirmed`, `unknown` and `imported_untrusted`; records explicit gaps; SQLite + FTS5 storage; incremental SHA-256 index; Markdown + `knowledge.json` exports; automatic throttled refresh from hooks/MCP once configured. |
+| **Deliver** | Task-relevant, budgeted context packs; FTS5 relevance + kind/provenance/freshness ranking; **critical rules are never omitted**; untrusted content is framed as data; omitted-item reasons; redacted session recovery bundles (`kern context --recover --session <id>`) combining handoffs, owned tasks, failures and context. |
+| **Optimize** | Measured tokens and estimated savings are separate; estimates are signed, net of Kern's own framing overhead (which is reported separately); measured usage ingestion via `kern usage record` / MCP `kern_record_usage`; incremental analysis; repeated-failure signatures with feedback. |
+| **Protect** | Deterministic TOML policies for protected paths (including `.kern/state` and `.kern/backups`), restricted/approval commands, restricted dependencies and explicit rules; path/wrapper-aware command matching; secret redaction; sensitive files are never indexed; imported content cannot alter policy or become critical. |
+| **Coordinate** | Session registration and heartbeats; tasks with ownership, dependencies and mandatory completion evidence; handoffs; project-scoped messages; shared/exclusive expiring cooperative locks; duplicate-title and overlapping-file detection; optional quality-gate evidence before task completion. |
+| **Continue** | Atomic checkpoints of indexed files; preview-first, rollback-safe restore with path and SHA-256 checks; audit trail with retention pruning and JSONL export; repeated failure tracking; schema v3 `check_runs` with `kern check run`/`check list` and bounded-timeout local gates. |
+| **Diagnose** | Read-only `kern doctor`: harness CLIs, config syntax, structured Claude Code hook events and PATH resolution, missing/stale automation, SHA-256 index freshness, MCP setup, coexistence overlaps/`kern` name collisions, stale knowledge/sessions/locks/tasks, plugin/checkpoint validity. |
+| **Extend** | Universal Hook Protocol v1; capability registry for 14 harness ids (15 documented surfaces); native Claude Code hook adapter + conflict-safe atomic config merge with rollback; dual-era MCP stdio server; declarative plugin manifest validation/trust. |
 
 ## Integrations — what is actually shipped
 
 Kern separates **harness capability** from **integration shipped by Kern**:
 
-| Harness | Integration shipped in v0.1.0 | Verification status |
+| Harness | Integration shipped in v0.2.0 | Verification status |
 | --- | --- | --- |
-| **Claude Code** | Native hook adapter (`kern hook claude-code`), config merge (`kern integrate claude-code --yes`), MCP config | MCP server live-connected via `claude mcp list` (Claude Code 2.1.352, 2026-12-18); hook payload/CLI runner covered by tests; **live hook execution inside an agent session not yet recorded** |
+| **Claude Code** | Native hook adapter (`kern hook claude-code`), conflict-safe atomic merge (`kern integrate claude-code --yes`), MCP config | MCP server live-connected via `claude mcp list` (Claude Code 2.1.352, 2026-12-18); hook payload fixtures + CLI runner/failure semantics covered by deterministic tests; **live hook execution inside an agent session not yet recorded** |
 | **Codex CLI / Desktop** | MCP server (configured manually or in `~/.codex/config.toml`) | Config parsing verified with Codex 0.179.0 (`codex mcp list`); no MCP health-check command exists; no native hook adapter shipped |
 | **OpenCode** | MCP server (manual config, `mcp.servers`) | Config discovery verified with OpenCode 2.6.3; no native hook adapter shipped |
 | **Claude Desktop, Gemini CLI, Cursor, Windsurf, Copilot, Cline, Roo Code, Kilo Code, Antigravity** | MCP server can be configured per client docs | Harness mechanisms documented in the [compatibility matrix](docs/compatibility.md); **no Kern-native adapter or live connection verified yet** |
@@ -99,18 +106,35 @@ for official sources, dates and caveats.
 
 `kern mcp` speaks newline-delimited JSON-RPC 2.0 over stdio using both
 `2026-07-28` (stateless `server/discover`) and `2025-11-25` (legacy handshake).
-It exposes 14 tools and 7 resources (`kern://project/...`). Knowledge added via
-MCP is always stored as `imported_untrusted`, redacted, and never critical.
+It exposes 16 tools and 7 resources (`kern://project/...`), refreshes the index
+automatically on server open and throttled context calls, and adds session
+recovery (`kern_recover_session`) plus measured usage recording
+(`kern_record_usage`). Knowledge added via MCP is always stored as
+`imported_untrusted`, redacted, and never critical.
 See [docs/guide/mcp.md](docs/guide/mcp.md).
 
 ### Claude Code hooks
 
 `kern integrate claude-code --yes` merges hooks for `PreToolUse`,
-`SessionStart`, `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure` and
-`SessionEnd` plus `.mcp.json`, with backups and strict validation. `PreToolUse`
-denies protected paths, asks for approval on sensitive commands and injects no
-output for allowed actions. Details and manual setup:
+`SessionStart`, `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure`, `Stop`
+and `SessionEnd` plus `.mcp.json`, with backups, strict pre-write validation,
+atomic writes, rollback on partial failure and conflict reporting (an unrelated
+existing `mcpServers.kern` is never overwritten). Session boundaries refresh
+the index automatically; prompt/stop events are throttled. `PreToolUse` denies
+protected paths, asks for approval on sensitive commands and injects no output
+for allowed actions. Details and manual setup:
 [docs/guide/claude-code.md](docs/guide/claude-code.md).
+
+### Coexistence and quality gates
+
+- `kern doctor` reports other instruction files, hook handlers and memory-MCP
+  servers read-only, and warns on an unrelated MCP server already named `kern`.
+  Kern's namespaces are fixed and integrated: `kern` MCP key, `kern_*` tools,
+  `kern://` resources and project-local `.kern/` storage.
+- Configure local gates once in `.kern/config.toml` (`[[checks.gates]]`, plus
+  optional `require_for_task_completion = true`) and run
+  `kern check run --task <id>`; results are recorded as evidence with redacted
+  summaries and checked by `kern tasks complete` / MCP completion.
 
 ## Honest guarantees
 
@@ -133,8 +157,13 @@ output for allowed actions. Details and manual setup:
   Pattern redaction cannot guarantee catching every secret format.
 - **Token numbers are honest.** `estimated_tokens_saved` is signed and net of
   framing overhead, which can make it negative when metadata outweighs a small
-  baseline; `measured_tokens` is only populated when a harness integration
-  reports usage (not automatic yet). No subscription-quota claims.
+  baseline; `measured_tokens` is only populated when a harness integration or
+  wrapper reports real usage through `kern usage record` / `kern_record_usage`
+  (automatic transcript extraction is not implemented yet). No subscription-quota
+  claims.
+- **Automatic does not mean a daemon.** Refresh is lifecycle- and MCP-call
+  scoped, bounded and throttled by `[automation]`; there is no background
+  watcher or telemetry. Malformed hook input and runtime errors fail open.
 - **Reversible.** Init writes only `.kern/` and the machine registry. Uninstall
   previews and removes only `.kern/` and the registry entry; `--purge-home`
   removes recognized Kern config/registry files and preserves unrelated files.
@@ -171,19 +200,22 @@ details: [docs/architecture.md](docs/architecture.md).
 
 ## Verification and limitations
 
-- **256 automated tests** across 14 crates, including 18 end-to-end CLI
-  integration tests; `cargo clippy --workspace --all-targets -- -D warnings`
-  and `cargo fmt --all -- --check` clean.
+- **278 automated tests** across 14 crates: unit/migration tests, 4 adapter
+  contract-fixture integration tests, 1 CLI runner timeout test and 22
+  end-to-end CLI integration tests. `cargo clippy --workspace --all-targets --
+  -D warnings` and `cargo fmt --all -- --check` are clean.
 - GitHub Actions CI runs fmt (Ubuntu), clippy/tests/release build/install-smoke
   tests on Ubuntu, Windows and macOS, and the VitePress docs build (Ubuntu).
 - A reproducible benchmark harness lives at
   [benchmarks/benchmark.py](benchmarks/benchmark.py); measured results and
   methodology are in [docs/benchmarks.md](docs/benchmarks.md).
 - **Not shipped yet** (see [backlog](docs/backlog.md)): live hook execution
-  smoke test inside a Claude Code session, native adapters for harnesses other
-  than Claude Code, automatic harness token-usage ingestion, session recovery
-  packs, quality gates, plugin code runtime, HTTP MCP transport, Git history /
-  tree-sitter indexing, knowledge/transcript import and more benchmarks.
+  smoke test inside a Claude Code session; native adapters for harnesses other
+  than Claude Code; automatic harness transcript readers populating measured
+  usage without an explicit call; automatic interop bridge with other memory
+  systems; per-adapter verification-state metadata; plugin code runtime; HTTP
+  MCP transport; Git history / tree-sitter indexing; knowledge/transcript import
+  and more cross-platform benchmarks.
 - **Testing policy:** automated verification uses mocks, fixtures, local
   simulations and deterministic checks only — no real model/API requests, no
   credit/subscription consumption, no automatic model sessions. Live

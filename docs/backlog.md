@@ -38,92 +38,128 @@
 
 ## Next priorities (updated 2026-12-18)
 
-### 1. Seamless coexistence as one integrated product — P0
+### 1. Seamless coexistence as one integrated product — P0 (done in v0.2.0)
 
 > Explicitly rejected: internal module enable/disable registry, module
 > toggle/config matrix and profile presets. Keep Kern one integrated product.
 
-- [ ] P0 **Coexistence detection:** read-only detection of existing memory
-  systems, instruction files, MCP servers, hooks and lock/coordination
-  conventions (Claude Code/Codex/OpenCode/T3 configs, project files, other
-  memory stores) and report overlaps/conflicts in `kern doctor`.
-- [ ] P0 **Non-colliding namespacing:** ensure Kern's MCP server key, tool and
-  resource names, session ids and lock resources do not collide with existing
-  memory/hook MCP servers or coordination conventions; detect duplicate
-  tool/server names before integration writes.
-- [ ] P0 **Coexistence-safe integration:** `kern integrate` detects and
-  preserves existing hooks/MCP entries, merges atomically with backups and
-  rollback, never overrides another memory system's data, and supports a
-  read-only conflict report plus opt-in import/export bridge without writing
-  third-party stores.
-- [ ] P0 **Conflict/degraded-mode handling:** when another system already owns a
-  hook, MCP server name or project convention, Kern reports the conflict and
-  degrades gracefully instead of overwriting or fighting it.
-- [ ] P1 **Tests (no real harness/model calls):** local fixture/simulator tests
-  with existing memory/hook/MCP configurations proving configs are preserved
-  byte-for-byte where required, merges are idempotent/reversible and conflicts
-  are reported before any write.
+- [x] P0 **Coexistence detection:** `kern doctor` + `DoctorReport.coexistence`
+  read-only scan of project/home MCP configs (Claude Code, Codex, OpenCode,
+  Cursor, Gemini, Cline, Copilot, T3), instruction files, existing hook
+  handlers and unrelated memory-MCP names; reports overlaps as info and
+  collisions as warnings without exposing server args.
+- [x] P0 **Non-colliding namespacing:** fixed `kern` MCP key, `kern_*` tools,
+  `kern://` resources, `kern_`/`ses_`/`task_` ids, project-local `.kern/`
+  storage and `file:` lock resources; an unrelated server already named `kern`
+  is detected before/without overwriting.
+- [x] P0 **Coexistence-safe merge:** `kern integrate claude-code --yes`
+  validates shapes, preserves unrelated hooks/MCP entries, backs up changed
+  files, writes atomically with `.mcp.json` rollback if the settings write
+  fails, is idempotent and reports collisions with `complete: false`.
+- [x] P0 **Conflict/degraded-mode handling:** unrelated `mcpServers.kern`
+  entries are left byte-for-byte untouched, reported in JSON/human output and
+  by doctor; token-based hook command detection avoids substring decoys.
+- [x] P1 **Tests (no real harness/model calls):** CLI integration tests cover
+  preserved unrelated entries, conflict reporting, resolution + idempotent
+  merge, invalid-shape refusal, JSON rollback preconditions and doctor
+  detection with synthetic configs.
+- [ ] P2 Opt-in import/export bridge to/from other memory stores without
+  writing third-party stores.
 
-### 2. One-time configuration and automatic daily operation — P0
+### 2. One-time configuration and automatic daily operation — P0 (done in v0.2.0)
 
-- [ ] P0 **Install/configure once:** a guided one-time setup wires the
-  supported harness integration (hooks/MCP/instruction wiring where supported)
-  so normal work automatically gets relevant context, policy checks, failure
-  feedback and session/task tracking without routine manual `kern` invocations.
-- [ ] P0 **Automatic incremental refresh:** project knowledge/index/exports stay
-  current through automatic triggers (hook events, session lifecycle,
-  lightweight watcher/WAL-safe refresh or scheduled-on-demand refresh) without
-  requiring the user to run `kern index` manually.
-- [ ] P0 **Automatic continuity:** context is injected on session/prompt events
-  via configured hooks where supported; MCP-only harnesses get a clear
-  automatic-use instruction so agents use Kern without user reminders; handoff,
-  failure and audit capture happen from normal events automatically.
-- [ ] P0 **Self-maintaining health:** `kern doctor` detects missing/broken/
-  inactive automation (uninstalled hook, stale config, disabled integration,
-  unresolved binary path) and proposes a safe, previewable one-step repair.
-- [ ] P0 **Invisible by default, explicit when needed:** no mandatory background
-  daemon where avoidable; any background/watcher helper is opt-in or lifecycle-
-  scoped, low-overhead and concurrency-safe. Manual commands remain available
-  for control/debugging but are not the primary workflow.
-- [ ] P1 **Tests:** deterministic integration tests simulate harness sessions,
-  file changes and repair flows locally (no model calls) and assert zero manual
-  `kern` commands are needed after one-time setup for context retrieval,
-  refresh, policy evaluation, failure tracking and audit.
+- [x] P0 **One-time setup:** `kern init` + `kern integrate claude-code --yes`
+  wires hooks/MCP once (with `--print` preview and optional doctor review);
+  manual MCP config for other clients is documented. No module/profile matrix.
+- [x] P0 **Automatic incremental refresh:** hooks refresh on `SessionStart`/
+  `SessionEnd` (forced) and throttle `UserPromptSubmit`/`Stop`; MCP refreshes
+  on open and throttled `kern_context`; configurable `[automation]
+  auto_refresh` + `refresh_interval_seconds`; uses the same transaction/export
+  path as `kern index`. No watcher daemon.
+- [x] P0 **Automatic continuity:** existing hooks inject context/feedback and
+  capture failures/audit/session lifecycle; MCP server instructions point
+  agents at context, policy checks, recovery and untrusted framing; `Stop`
+  lifecycle hook is registered.
+- [x] P0 **Self-maintaining health:** `kern doctor` reports stale index counts
+  by SHA-256, missing/incomplete lifecycle hooks, integration not wired,
+  missing `kern` on PATH for hooks, broken configs, retention/coordination
+  drift and conflict/coexistence state with safe remediation text.
+- [x] P0 **Invisible by default, explicit when needed:** no background daemon
+  or file watcher; automation is lifecycle/hook/MCP invocation scoped,
+  fail-open and SQLite-transaction safe. CLI remains for control/audit/debug.
+- [x] P1 **Tests:** deterministic hook/MCP/CLI integration tests cover
+  SessionStart auto-refresh indexing new files, throttled MCP refresh, fail-open
+  malformed input, incomplete/broken config, missing PATH warning and one-time
+  merge safety. No real model session required.
 
-### 3. Harness integration reliability — P0/P1
+### 3. Harness integration reliability — P0/P1 (Claude Code + MCP done; broader adapters pending)
 
-- [ ] P0 **Harness contract fixture corpus:** collect documented payload
-  fixtures for Claude Code/Codex/Gemini/OpenCode/Cursor/Windsurf/Copilot/
-  Cline/Kilo/Antigravity/T3 shapes with version metadata and provenance; no
-  real model sessions required.
-- [ ] P0 **Local harness simulators (mock drivers):** deterministic scripts
-  that emulate hook stdin/stdout, exit codes, MCP handshake/tool calls, config
-  loading and failure modes for each adapter; used by CI instead of live
-  models.
-- [ ] P0 **Hook schema drift detection:** unknown events/fields degrade safely
-  and are recorded/doctor-reported; fixture compatibility matrix per harness
-  version; snapshot tests for response shapes.
-- [ ] P0 **Failure-semantics test matrix:** verify blocking/ask/pass-through and
-  fail-open vs fail-closed behavior per harness docs (timeouts, invalid JSON,
-  non-zero exits, trust gates, Windows shell differences).
-- [ ] P0 **Config merge reliability:** atomic merge/rollback, strict type/shape
-  validation, backups, idempotent re-run, repair command and doctor diagnostics
-  for partially merged or conflicting hook/MCP configs.
-- [ ] P1 **Integration verification states:** separate
-  `doc_verified` / `fixture_tested` / `simulated` / `live_verified` (with
-  maintainer sign-off and date) in capability manifests; registry
-  `runtime_tested` only set from explicit live evidence provided by the
-  maintainer.
-- [ ] P1 **Preflight & self-check:** `kern doctor` validates installed harness
-  binary availability, config paths, merge health, MCP config shape, hook
-  command resolution and advice for degraded modes.
-- [ ] P1 **Adapter SDK/test kit:** reusable contract-test harness and fixture
-  format so new harness adapters must pass the same reliability suite.
+- [x] P0 **Claude Code contract fixture corpus:** documented synthetic payload
+  fixtures with provenance notes under
+  `crates/adapters/kern-adapter-claude-code/tests/fixtures/` plus contract
+  integration tests and response-shape snapshots.
+- [ ] P0 **Remaining harness fixtures:** collect documented payload fixtures for
+  Codex/Gemini/OpenCode/Cursor/Windsurf/Copilot/Cline/Kilo/Antigravity/T3 with
+  version metadata when native adapters land.
+- [x] P0 **Deterministic local harness tests:** CLI subprocess tests drive hook
+  stdin/stdout/exit codes and MCP legacy+modern stdio handshakes/tool calls;
+  adapter contract tests drive documented fixtures. No live model required.
+- [ ] P0 **Reusable per-adapter mock drivers:** generalize the Claude Code
+  simulator and MCP stdio harness into a new-adapter test kit.
+- [x] P0 **Claude Code schema drift detection:** unknown future events normalize
+  to recoverable `Error` events, malformed optional fields degrade to defaults,
+  unknown fields are ignored, missing discriminants error clearly; doctor
+  reports broken JSON/TOML hooks. Per-harness version matrix still pending.
+- [x] P0 **Claude Code/MCP failure-semantics tests:** PreToolUse deny/ask/allow,
+  payload pass-through, invalid JSON/missing event/unknown event/broken config
+  fail open with exit 0/silent stdout, outside-project pass-through, direct
+  unknown-adapter error, policy gate timeout/non-zero exit recording, MCP
+  invalid params/tool `isError` behavior. Cross-harness/trust-gate matrix
+  remains pending with new adapters.
+- [x] P0 **Config merge reliability:** strict pre-write validation, backups,
+  atomic temp-file/rename writes, cross-file rollback, idempotent re-run,
+  conflict reporting and doctor diagnostics for broken/conflicting configs.
+  Repair is explicit: re-run integration safely or fix invalid JSON/conflict.
+- [ ] P1 **Integration verification states:** separate `doc_verified` /
+  `fixture_tested` / `simulated` / `live_verified` metadata in manifests;
+  `runtime_tested` remains false until maintainer live evidence exists.
+- [x] P1 **Preflight & self-check:** doctor validates PATH executables, config
+  syntax, MCP/hook presence, structured hook events, `kern` on PATH for hooks,
+  index freshness, automation wiring and coexistence collisions with actionable
+  advice.
+- [x] P1 **Initial contract fixture format/test kit seed:**
+  `tests/fixtures/*.json` + `tests/contract_fixtures.rs` demonstrate the
+  contract-test pattern; reusable SDK for future adapters remains to extract.
 - [ ] P1 **Pending live verification (maintainer-performed only):** Claude Code
   live hook session (deny/ask/allow + context), Codex live MCP tool call,
   OpenCode live MCP call, T3 MCP host injection. Marked pending until the
   maintainer records results during normal use; never automated with model
   calls.
+
+## v0.2.0 production-readiness work (2026-12-20)
+
+- [x] **Measured usage ingestion:** `kern usage record` (input/output/measured
+  tokens, source/details redaction, session validation, audit) and MCP
+  `kern_record_usage`; measured tokens stay separate from estimated context
+  savings; invalid/mismatched totals and negative values are rejected.
+- [x] **Session recovery packs:** `kern context --recover --session <id>` and
+  MCP `kern_recover_session` combine redacted session identity, handoff
+  messages, owned open tasks, unresolved failures and a budgeted context pack
+  inside a framing-safe `<kern-recovery>` envelope.
+- [x] **Quality gates:** `[checks]` config with `[[checks.gates]]`,
+  `kern check run [--gate] [--task] [--session]` with bounded timeout/process
+  cleanup, redacted/digested output summary and audit record; `kern check
+  list`; schema v3 `check_runs`; optional completion gate requiring current
+  passing runs per configured gate for CLI and MCP task completion.
+- [x] **Dogfooding:** `.kern/` initialized in this repository with tracked
+  safe config (automation + required fmt/clippy/test gates + harness approval
+  rules), critical testing/coexistence/product knowledge, and local task
+  evidence; reversible with `kern uninstall`; generated state remains ignored.
+- [ ] **Automatic transcript parsing:** harness-specific transcript readers to
+  populate measured usage without explicit wrapper calls (not implemented; no
+  live session format assumptions were tested).
+- [ ] **Broader field validation:** long-term multi-project data, real macOS/
+  Linux install interactions, additional native hook adapters.
 
 ## Phase 0 — Research and architecture
 
@@ -140,32 +176,36 @@
 
 - [x] P0 Rust workspace and cross-platform CI workflow (fmt, clippy, tests,
       release build, docs build).
-- [x] P0 `kern-core`: config (global/project), paths, registry, domain models.
-- [x] P0 `kern-storage`: SQLite schema v2 (v1→v2 derived-owner migration), FTS5,
-      repositories, concurrency/migration tests.
+- [x] P0 `kern-core`: config (global/project, automation, checks), paths, registry, domain models.
+- [x] P0 `kern-storage`: SQLite schema v3 (v1→v2 derived-owner migration,
+      v2→v3 `check_runs`), FTS5, repositories, concurrency/migration tests.
 - [x] P0 `kern-protocol`: versioned event envelope, capability registry, tool mapping.
 - [x] P0 `kern-security`: redaction, sensitive paths, untrusted framing.
 - [x] P0 `kern-sdk`: plugin manifest validation and trust evaluation.
 - [x] P0 `kern-audit`: record helper, summary, JSONL export, retention pruning.
-- [x] P0 `kern-project`: init, scan/index, reconstruction baseline, exports,
-      checkpoints and previewable restore.
+- [x] P0 `kern-project`: init, scan/index, automatic refresh, reconstruction
+      baseline, exports, checkpoints and previewable restore.
 - [x] P0 `kern-context`: ranked budgeted context pack, critical-rule guarantee,
       usage accounting.
 - [x] P0 `kern-coordination`: sessions, tasks, handoffs, locks, messages,
       failure detection, health/conflict detection.
 - [x] P0 `kern-adapter-claude-code`: hook schema normalization + output builders.
 - [x] P0 `kern-mcp`: dual-era MCP stdio server with tools and resources.
-- [x] P0 `kern-doctor`: read-only diagnostics (harnesses, hooks, config,
-      stale knowledge, policy enforcement gaps, coordination, plugins, checkpoints).
+- [x] P0 `kern-doctor`: read-only diagnostics (harnesses, hooks, hook command
+      PATH resolution, config, stale knowledge/index freshness, automation
+      wiring, coexistence/MCP conflicts, policy enforcement gaps, coordination,
+      plugins, checkpoints).
 - [x] P0 `kern-cli`: init, doctor, status, index, export, sessions, tasks,
-      context, knowledge, policies, locks, audit, usage, failures, messages,
-      checkpoint, restore, plugins, integrate, mcp, hook, uninstall. Human +
-      `--json` output; scriptable policy exit codes.
+      context (including `--recover`), knowledge, policies, locks, audit, usage
+      (including `record`), check, failures, messages, checkpoint, restore,
+      plugins, integrate, mcp, hook, uninstall. Human + `--json` output;
+      scriptable policy/check exit codes.
 - [x] P0 Initialize an existing project without Git without modifying source;
       local knowledge persists across processes; projects stay isolated.
 - [x] P0 Reversible uninstall (preview + `--yes`, optional `--purge-home`).
-- [x] P0 18 CLI integration tests covering the initial acceptance criteria and
-      audit hardening (redaction, custom patterns, config safety, purge safety).
+- [x] P0 22 CLI integration tests covering the initial acceptance criteria,
+      audit hardening and v0.2.0 workflows (redaction, config safety, purge
+      safety, quality gates, usage/recovery, fail-open hooks/auto-refresh).
 - [x] P1 First integration path: Claude Code hooks + MCP config generation/merge
       with backups; hook payload/runner tests; generated config includes
       `PostToolUseFailure`.
@@ -281,10 +321,14 @@
       budget reservation, corrected usage summary (no double deduction).
 - [x] P1 Reproducible benchmark harness (`benchmarks/benchmark.py`) and measured
       results/methodology (`docs/benchmarks.md`, `docs/benchmarks-results.json`).
-- [ ] P1 Session recovery context (`kern context --recover --session <id>`)
-      combining handoff messages, owned tasks, recent failures and context pack.
-- [ ] P1 Quality gates config + `kern check run` with real execution evidence
-      recorded against task completion.
+- [x] P1 Session recovery context (`kern context --recover --session <id>`)
+      combining handoff messages, owned tasks, recent failures and context pack,
+      plus MCP `kern_recover_session`.
+- [x] P1 Quality gates config + `kern check run` with real execution evidence
+      recorded against task completion (schema v3 `check_runs`, `check list`,
+      optional completion gate.
+- [x] P1 Measured usage ingestion (`kern usage record` and MCP
+      `kern_record_usage`) separated from context estimates.
 - [ ] P2 Tool output filtering where adapters support result rewriting
       (`modifiedResult` / `overwriteResult`).
 - [ ] P2 Duplicate file-discovery reduction heuristics with measured results.

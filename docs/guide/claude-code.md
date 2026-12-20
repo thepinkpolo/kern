@@ -7,14 +7,17 @@ official documentation (2026-12-18):
 - MCP: `https://code.claude.com/docs/en/mcp`
 - Memory: `https://code.claude.com/docs/en/memory`
 
-`kern-adapter-claude-code` has unit tests for hook payload normalization and
-response shapes, and the CLI integration suite drives `kern hook claude-code`
-as a subprocess. **Live verification (2026-12-18):** the MCP server was added
-as a local MCP server via the real Claude Code 2.1.352 CLI in an isolated
-config directory and `claude mcp list` reported `kern ... ✔ Connected`.
-`runtime_tested` remains `false` in the capability registry because live hook
-execution inside a real Claude Code session (model-driven tool calls through
-`PreToolUse`) has not been recorded yet; see the backlog.
+`kern-adapter-claude-code` has 19 unit tests plus 4 documented fixture
+contract tests (`tests/contract_fixtures.rs`) for hook payload normalization,
+schema-drift degradation, output shapes and command detection, and the CLI
+integration suite drives `kern hook claude-code` as a subprocess. **Live
+verification (2026-12-18):** the MCP server was added as a local MCP server via
+the real Claude Code 2.1.352 CLI in an isolated config directory and
+`claude mcp list` reported `kern ... ✔ Connected`. `runtime_tested` remains
+`false` in the capability registry because live hook execution inside a real
+Claude Code session (model-driven tool calls through `PreToolUse`) has not been
+recorded yet; see the backlog. Automated tests use fixtures/mocks only and make
+no model or API requests.
 
 ## What Kern uses
 
@@ -25,8 +28,14 @@ execution inside a real Claude Code session (model-driven tool calls through
 | `UserPromptSubmit` | Builds a task-relevant context pack for the prompt and returns it as `additionalContext`. |
 | `PostToolUse` | Accepted for observability but does not store successful tool calls or claim to block/undo the tool. |
 | `PostToolUseFailure` | Redacts the command/output, records a normalized failure signature and returns `systemMessage` feedback when the same failure has occurred before. |
-| `PreCompact` / `Stop` | Audit-only; no stdout response. |
-| `SessionEnd` | Ends the Kern session and updates audit/last-seen state. |
+| `PreCompact` | Audit-only; no stdout response. |
+| `Stop` | Audit-only; triggers a throttled automatic index refresh when `automation.auto_refresh` is enabled. |
+| `SessionEnd` | Forces an automatic refresh, ends the Kern session and updates audit/last-seen state. |
+
+`SessionStart` forces an automatic incremental refresh before building context;
+`UserPromptSubmit` and `Stop` refresh when `automation.refresh_interval_seconds`
+has elapsed. Refresh errors are fail-open and logged to stderr. `PostToolUse`
+does not claim to undo a tool call; only `PreToolUse` blocking is claimed.
 
 Kern never claims `PostToolUse` can undo a tool call.
 
@@ -46,7 +55,9 @@ Kern never claims `PostToolUse` can undo a tool call.
    ```
 
 3. Merge the `hooks` fragment into `.claude/settings.json` (project, shared)
-   or `.claude/settings.local.json` (personal, not committed):
+   or `.claude/settings.local.json` (personal, not committed), or run
+   `kern integrate claude-code --yes` to merge safely with backups, atomic
+   writes, rollback and conflict reporting. The generated hooks are: 
 
    ```json
    {
@@ -69,6 +80,9 @@ Kern never claims `PostToolUse` can undo a tool call.
          { "hooks": [{ "type": "command", "command": "kern hook claude-code", "timeout": 10 }] }
        ],
        "PostToolUseFailure": [
+         { "hooks": [{ "type": "command", "command": "kern hook claude-code", "timeout": 10 }] }
+       ],
+       "Stop": [
          { "hooks": [{ "type": "command", "command": "kern hook claude-code", "timeout": 10 }] }
        ],
        "SessionEnd": [
@@ -95,8 +109,12 @@ Kern never claims `PostToolUse` can undo a tool call.
    Project `.mcp.json` servers require approval in Claude Code.
 
 5. Restart Claude Code (or open `/hooks` / `/mcp` to review). Run
-   `kern doctor` afterwards: it checks hook config parse health and warns if
-   policy rules exist without any detected Kern hook configuration.
+   `kern doctor` afterwards: it checks hook config parse health and lifecycle
+   completeness, warns if policy rules exist without any detected Kern hook
+   configuration, warns if `kern` is not on PATH for hook commands, reports
+   SHA-256 index freshness and lists coexisting memory/hook/MCP systems or an
+   unrelated `mcpServers.kern` collision. Existing unrelated hooks/MCP entries
+   are preserved; conflicts are reported and never overwritten.
 
 ## Testing the hook command manually
 
@@ -126,7 +144,11 @@ your environment requires it.
 - Only explicitly configured Claude Code hooks enforce policy. The MCP server
   alone cannot block tool calls.
 - Hook payloads are treated as event data. Kern does not read Claude Code
-  transcripts in Phase 1 (`~/.claude/projects/...jsonl` format is documented as
-  internal and unstable).
+  transcripts in v0.2.0 (`~/.claude/projects/...jsonl` format is documented as
+  internal and unstable); measured usage can be reported explicitly via
+  `kern usage record` or MCP `kern_record_usage` by a wrapper.
+- A live hook execution session (model-driven tool calls) is still pending;
+  fixture, contract, subprocess, timeout and fail-open behavior are covered by
+  deterministic tests only. No automated test starts a model session.
 - Project `.claude/settings.json` hooks may require review/trust depending on
   Claude Code's current security settings.

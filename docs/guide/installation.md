@@ -25,7 +25,7 @@ curl -fsSL https://raw.githubusercontent.com/thepinkpolo/kern/main/scripts/insta
 Options (when run locally as `./scripts/install.sh`):
 
 ```bash
-./scripts/install.sh --version v0.1.0       # pin a release tag
+./scripts/install.sh --version v0.2.0       # pin a release tag
 ./scripts/install.sh --prefix /usr/local/bin # custom install directory
 ./scripts/install.sh --base-url http://localhost:8000  # mirror/internal release host
 ./scripts/install.sh --uninstall            # remove the kern executable only
@@ -42,7 +42,7 @@ irm https://raw.githubusercontent.com/thepinkpolo/kern/main/scripts/install.ps1 
 Options when run locally:
 
 ```powershell
-.\scripts\install.ps1 -Version v0.1.0
+.\scripts\install.ps1 -Version v0.2.0
 .\scripts\install.ps1 -InstallDir "C:\Tools\bin"
 .\scripts\install.ps1 -BaseUrl "http://localhost:8000"
 .\scripts\install.ps1 -Uninstall
@@ -113,7 +113,7 @@ per-asset `.sha256` files plus `SHA256SUMS.txt`, and publishes them to a GitHub
 Release. Trigger it by pushing a `v*` tag or manually:
 
 ```bash
-gh workflow run release.yml -f version=v0.1.0
+gh workflow run release.yml -f version=v0.2.0
 ```
 
 Local packaging for a target triple that has been built with
