@@ -192,6 +192,100 @@ def main() -> int:
                     "omitted": len(pack["omitted"]),
                 })
 
+        # v0.2.0 workflows: configured local gate evidence, measured usage
+        # ingestion and a redacted session recovery bundle.
+        config_path = project / ".kern" / "config.toml"
+        config_text = config_path.read_text(encoding="utf-8")
+        if "gates = []" not in config_text:
+            raise RuntimeError("expected default empty checks.gates in generated config")
+        config_path.write_text(
+            config_text.replace(
+                "gates = []",
+                '[[checks.gates]]\nname = "smoke"\ncommand = "echo bench-smoke-ok"\n',
+                1,
+            ),
+            encoding="utf-8",
+        )
+        _, bench_session = runner.run_json(
+            "sessions", "register", "--harness", "bench", "--external-id", "benchmark"
+        )
+        bench_session_id = bench_session["id"]
+        _, bench_task = runner.run_json(
+            "tasks",
+            "add",
+            "Benchmark gated task",
+            "--file",
+            "src/modules/auth_0.ts",
+            "--session",
+            bench_session_id,
+        )
+        bench_task_id = bench_task["task"]["id"]
+        runner.run_json("tasks", "claim", bench_task_id, "--session", bench_session_id)
+        check_elapsed, check_report = runner.run_json(
+            "check", "run", "--task", bench_task_id, "--session", bench_session_id
+        )
+        complete_elapsed, complete_report = runner.run_json(
+            "tasks",
+            "complete",
+            bench_task_id,
+            "--evidence",
+            "benchmark smoke gate passed",
+            "--session",
+            bench_session_id,
+        )
+        usage_elapsed, usage_event = runner.run_json(
+            "usage",
+            "record",
+            "--operation",
+            "benchmark.turn",
+            "--session",
+            bench_session_id,
+            "--input-tokens",
+            "1200",
+            "--output-tokens",
+            "300",
+            "--source",
+            "benchmark wrapper simulation",
+        )
+
+        _, peer_session = runner.run_json(
+            "sessions", "register", "--harness", "bench-peer", "--external-id", "benchmark-peer"
+        )
+        _, recovery_task = runner.run_json(
+            "tasks",
+            "add",
+            "Benchmark recovery task",
+            "--file",
+            "src/services/orders_1.ts",
+            "--session",
+            bench_session_id,
+        )
+        recovery_task_id = recovery_task["task"]["id"]
+        runner.run_json(
+            "tasks", "claim", recovery_task_id, "--session", bench_session_id
+        )
+        runner.run_json(
+            "messages",
+            "send",
+            "--from",
+            peer_session["id"],
+            "--to",
+            bench_session_id,
+            "--task",
+            recovery_task_id,
+            "--kind",
+            "handoff",
+            "Continue the benchmark recovery task",
+        )
+        recovery_elapsed, recovery_pack = runner.run_json(
+            "context",
+            "--recover",
+            "--session",
+            bench_session_id,
+            "--query",
+            "benchmark recovery",
+        )
+
         session_payload = json.dumps({
             "hook_event_name": "SessionStart", "session_id": "bench",
             "cwd": str(project), "source": "startup",
@@ -250,11 +344,25 @@ def main() -> int:
                 "results": context_results,
                 "average_estimated_tokens_saved_budgets_le_1200": average_bounded_savings,
             },
+            "v0_2_workflows": {
+                "check_run_ms": round(check_elapsed * 1000.0, 1),
+                "gate_passed": check_report["passed"],
+                "gated_task_complete_ms": round(complete_elapsed * 1000.0, 1),
+                "gated_task_status": complete_report["status"],
+                "usage_record_ms": round(usage_elapsed * 1000.0, 1),
+                "usage_measured_tokens": usage_event["measured_tokens"],
+                "recovery_ms": round(recovery_elapsed * 1000.0, 1),
+                "recovery_text_bytes": len(recovery_pack["text"]),
+                "recovery_handoff_messages": len(recovery_pack["handoff_messages"]),
+                "recovery_owned_tasks": len(recovery_pack["owned_tasks"]),
+                "recovery_context_included": len(recovery_pack["context"]["included"]),
+            },
             "usage_summary": usage,
             "notes": [
-                "Token counts are estimates at 4 bytes per token; measured_tokens is not populated automatically.",
+                "Token counts are estimates at 4 bytes per token; measured_tokens is populated only by explicit `kern usage record` / MCP ingestion.",
                 "estimated_tokens_saved is net of Kern framing overhead (overhead_bytes reported separately).",
                 "Results depend on hardware, filesystem cache and project/knowledge size.",
+                "The benchmark runs local commands and simulated hooks only; no model or API requests are made.",
             ],
         }
         text = json.dumps(results, indent=2, ensure_ascii=False)

@@ -2,13 +2,13 @@
   "environment": {
     "os": "Windows-11-10.0.26300-SP0",
     "python": "3.15.2",
-    "kern_binary_bytes": 7587328
+    "kern_binary_bytes": 8008192
   },
   "startup_ms": {
-    "avg": 39.3,
+    "avg": 15.3,
     "median": 14.1,
-    "min": 13.1,
-    "max": 392.4
+    "min": 13.0,
+    "max": 22.8
   },
   "project": {
     "files_indexed": 134,
@@ -16,17 +16,17 @@
     "initial_knowledge": 13,
     "unknown_gaps": 2,
     "knowledge_total_after_notes": 46,
-    "db_bytes": 249856,
+    "db_bytes": 262144,
     "export_files": 7,
-    "exports_bytes": 18945
+    "exports_bytes": 18990
   },
   "timings_ms": {
-    "init": 354.3,
-    "reindex_unchanged": 68.4,
-    "status": 22.8,
-    "hook_session_start": 28.3,
-    "hook_session_start_payload_bytes": 10475,
-    "hook_pre_tool_allow_avg": 28.3,
+    "init": 279.2,
+    "reindex_unchanged": 77.5,
+    "status": 21.9,
+    "hook_session_start": 83.6,
+    "hook_session_start_payload_bytes": 10538,
+    "hook_pre_tool_allow_avg": 27.1,
     "hook_pre_tool_allow_payload_bytes": 0
   },
   "context": {
@@ -34,7 +34,7 @@
       {
         "budget_tokens": 800,
         "query": "billing invoice retry timeout",
-        "latency_ms": 25.5,
+        "latency_ms": 25.8,
         "estimated_tokens": 772,
         "baseline_tokens": 1760,
         "estimated_tokens_saved": 988,
@@ -47,7 +47,7 @@
       {
         "budget_tokens": 800,
         "query": "auth jwt migration",
-        "latency_ms": 24.2,
+        "latency_ms": 29.0,
         "estimated_tokens": 780,
         "baseline_tokens": 1760,
         "estimated_tokens_saved": 980,
@@ -60,7 +60,7 @@
       {
         "budget_tokens": 800,
         "query": "inventory reservation expiry",
-        "latency_ms": 25.1,
+        "latency_ms": 27.4,
         "estimated_tokens": 789,
         "baseline_tokens": 1760,
         "estimated_tokens_saved": 971,
@@ -73,7 +73,7 @@
       {
         "budget_tokens": 800,
         "query": "orders schema validation",
-        "latency_ms": 24.2,
+        "latency_ms": 25.6,
         "estimated_tokens": 775,
         "baseline_tokens": 1760,
         "estimated_tokens_saved": 985,
@@ -86,7 +86,7 @@
       {
         "budget_tokens": 800,
         "query": "(general)",
-        "latency_ms": 24.3,
+        "latency_ms": 26.5,
         "estimated_tokens": 800,
         "baseline_tokens": 1760,
         "estimated_tokens_saved": 960,
@@ -99,7 +99,7 @@
       {
         "budget_tokens": 1200,
         "query": "billing invoice retry timeout",
-        "latency_ms": 25.6,
+        "latency_ms": 27.4,
         "estimated_tokens": 1169,
         "baseline_tokens": 1760,
         "estimated_tokens_saved": 591,
@@ -112,7 +112,7 @@
       {
         "budget_tokens": 1200,
         "query": "auth jwt migration",
-        "latency_ms": 27.2,
+        "latency_ms": 26.6,
         "estimated_tokens": 1185,
         "baseline_tokens": 1760,
         "estimated_tokens_saved": 575,
@@ -125,7 +125,7 @@
       {
         "budget_tokens": 1200,
         "query": "inventory reservation expiry",
-        "latency_ms": 24.6,
+        "latency_ms": 26.3,
         "estimated_tokens": 1194,
         "baseline_tokens": 1760,
         "estimated_tokens_saved": 566,
@@ -138,7 +138,7 @@
       {
         "budget_tokens": 1200,
         "query": "orders schema validation",
-        "latency_ms": 27.5,
+        "latency_ms": 24.6,
         "estimated_tokens": 1164,
         "baseline_tokens": 1760,
         "estimated_tokens_saved": 596,
@@ -151,7 +151,7 @@
       {
         "budget_tokens": 1200,
         "query": "(general)",
-        "latency_ms": 23.9,
+        "latency_ms": 24.1,
         "estimated_tokens": 1197,
         "baseline_tokens": 1760,
         "estimated_tokens_saved": 563,
@@ -164,82 +164,96 @@
       {
         "budget_tokens": 4000,
         "query": "billing invoice retry timeout",
-        "latency_ms": 25.5,
-        "estimated_tokens": 2587,
+        "latency_ms": 26.6,
+        "estimated_tokens": 2531,
         "baseline_tokens": 1760,
-        "estimated_tokens_saved": -827,
-        "saved_percent_of_baseline": -47.0,
+        "estimated_tokens_saved": -771,
+        "saved_percent_of_baseline": -43.8,
         "overhead_bytes": 407,
-        "text_bytes": 10348,
+        "text_bytes": 10122,
         "included": 41,
         "omitted": 5
       },
       {
         "budget_tokens": 4000,
         "query": "auth jwt migration",
-        "latency_ms": 26.0,
-        "estimated_tokens": 2585,
+        "latency_ms": 26.4,
+        "estimated_tokens": 2528,
         "baseline_tokens": 1760,
-        "estimated_tokens_saved": -825,
-        "saved_percent_of_baseline": -46.9,
+        "estimated_tokens_saved": -768,
+        "saved_percent_of_baseline": -43.6,
         "overhead_bytes": 396,
-        "text_bytes": 10337,
+        "text_bytes": 10111,
         "included": 41,
         "omitted": 5
       },
       {
         "budget_tokens": 4000,
         "query": "inventory reservation expiry",
-        "latency_ms": 25.5,
-        "estimated_tokens": 2587,
+        "latency_ms": 24.3,
+        "estimated_tokens": 2531,
         "baseline_tokens": 1760,
-        "estimated_tokens_saved": -827,
-        "saved_percent_of_baseline": -47.0,
+        "estimated_tokens_saved": -771,
+        "saved_percent_of_baseline": -43.8,
         "overhead_bytes": 406,
-        "text_bytes": 10347,
+        "text_bytes": 10121,
         "included": 41,
         "omitted": 5
       },
       {
         "budget_tokens": 4000,
         "query": "orders schema validation",
-        "latency_ms": 24.8,
-        "estimated_tokens": 2586,
+        "latency_ms": 25.8,
+        "estimated_tokens": 2530,
         "baseline_tokens": 1760,
-        "estimated_tokens_saved": -826,
-        "saved_percent_of_baseline": -46.9,
+        "estimated_tokens_saved": -770,
+        "saved_percent_of_baseline": -43.8,
         "overhead_bytes": 402,
-        "text_bytes": 10343,
+        "text_bytes": 10117,
         "included": 41,
         "omitted": 5
       },
       {
         "budget_tokens": 4000,
         "query": "(general)",
-        "latency_ms": 25.4,
-        "estimated_tokens": 2582,
+        "latency_ms": 22.8,
+        "estimated_tokens": 2525,
         "baseline_tokens": 1760,
-        "estimated_tokens_saved": -822,
-        "saved_percent_of_baseline": -46.7,
+        "estimated_tokens_saved": -765,
+        "saved_percent_of_baseline": -43.5,
         "overhead_bytes": 385,
-        "text_bytes": 10326,
+        "text_bytes": 10100,
         "included": 41,
         "omitted": 5
       }
     ],
     "average_estimated_tokens_saved_budgets_le_1200": 777.5
   },
+  "v0_2_workflows": {
+    "check_run_ms": 69.8,
+    "gate_passed": true,
+    "gated_task_complete_ms": 30.8,
+    "gated_task_status": "done",
+    "usage_record_ms": 27.8,
+    "usage_measured_tokens": 1500,
+    "recovery_ms": 27.4,
+    "recovery_text_bytes": 10865,
+    "recovery_handoff_messages": 1,
+    "recovery_owned_tasks": 1,
+    "recovery_context_included": 41
+  },
   "usage_summary": {
-    "events": 16,
-    "measured_tokens": 0,
-    "estimated_tokens_saved": 2826,
-    "bytes_returned": 101309,
-    "overhead_bytes": 6373,
-    "net_estimated_tokens_saved": 2826
+    "events": 18,
+    "measured_tokens": 1500,
+    "estimated_tokens_saved": 2325,
+    "bytes_returned": 110350,
+    "overhead_bytes": 6769,
+    "net_estimated_tokens_saved": 2325
   },
   "notes": [
-    "Token counts are estimates at 4 bytes per token; measured_tokens is not populated automatically.",
+    "Token counts are estimates at 4 bytes per token; measured_tokens is populated only by explicit `kern usage record` / MCP ingestion.",
     "estimated_tokens_saved is net of Kern framing overhead (overhead_bytes reported separately).",
-    "Results depend on hardware, filesystem cache and project/knowledge size."
+    "Results depend on hardware, filesystem cache and project/knowledge size.",
+    "The benchmark runs local commands and simulated hooks only; no model or API requests are made."
   ]
 }
