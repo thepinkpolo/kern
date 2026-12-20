@@ -250,6 +250,8 @@ impl Default for PolicySection {
                 "**/.git/**".into(),
                 ".kern/state/**".into(),
                 "**/.kern/state/**".into(),
+                ".kern/backups/**".into(),
+                "**/.kern/backups/**".into(),
             ],
             restricted_commands: vec![
                 "rm -rf /".into(),
