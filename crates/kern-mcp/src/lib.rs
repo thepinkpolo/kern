@@ -472,6 +472,7 @@ impl McpContext {
             "kern_mark_message_read" => self.tool_mark_message_read(args),
             "kern_check_policy" => self.tool_check_policy(args),
             "kern_report_failure" => self.tool_report_failure(args),
+            "kern_record_usage" => self.tool_record_usage(args),
             other => Err(KernError::InvalidInput(format!("unknown tool `{other}`"))),
         }
     }
@@ -868,6 +869,62 @@ impl McpContext {
             "message": message
         }))?)
     }
+
+    fn tool_record_usage(&mut self, args: &Map<String, Value>) -> Result<String> {
+        let operation = args
+            .get("operation")
+            .and_then(Value::as_str)
+            .unwrap_or("harness.usage");
+        let operation = self.redactor.redact(operation.trim()).text;
+        let input_tokens = optional_i64(args, "input_tokens");
+        let output_tokens = optional_i64(args, "output_tokens");
+        let measured_tokens = optional_i64(args, "measured_tokens");
+        let source = args
+            .get("source")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| self.redactor.redact(value).text);
+        let mut details = Map::new();
+        details.insert("reported_by".into(), json!("mcp"));
+        if let Some(source) = &source {
+            details.insert("source".into(), json!(source));
+        }
+        if let Some(tokens) = input_tokens {
+            details.insert("input_tokens".into(), json!(tokens));
+        }
+        if let Some(tokens) = output_tokens {
+            details.insert("output_tokens".into(), json!(tokens));
+        }
+        let event = self.store.record_measured_usage(
+            Some(&self.session_id),
+            &operation,
+            input_tokens,
+            output_tokens,
+            measured_tokens,
+            Value::Object(details),
+        )?;
+        let audit_details = self.redactor.redact_json(&json!({
+            "event_id": event.id,
+            "operation": event.operation,
+            "measured_tokens": event.measured_tokens,
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "source": source,
+        }));
+        self.store.append_audit(&NewAudit {
+            actor: Some(self.session_id.clone()),
+            action: "usage.record".into(),
+            subject: Some(event.operation.clone()),
+            outcome: AuditOutcome::Info,
+            details: audit_details,
+            policy_rule: None,
+        })?;
+        Ok(serde_json::to_string_pretty(&json!({
+            "event": event,
+            "note": "Measured tokens are stored separately from estimated context savings."
+        }))?)
+    }
 }
 
 struct RpcError {
@@ -918,6 +975,10 @@ fn optional_usize(args: &Map<String, Value>, key: &str, default: usize) -> usize
         .and_then(Value::as_u64)
         .map(|value| value as usize)
         .unwrap_or(default)
+}
+
+fn optional_i64(args: &Map<String, Value>, key: &str) -> Option<i64> {
+    args.get(key).and_then(Value::as_i64)
 }
 
 fn string_array(args: &Map<String, Value>, key: &str) -> Vec<String> {
@@ -1152,6 +1213,21 @@ fn tool_definitions() -> Vec<Value> {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "kern_record_usage",
+            "description": "Record measured token usage reported by a harness or wrapper for this MCP session. Measured tokens stay separate from estimated context savings; at least one of measured_tokens, input_tokens or output_tokens is required.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "operation": { "type": "string", "default": "harness.usage" },
+                    "input_tokens": { "type": "integer", "minimum": 0 },
+                    "output_tokens": { "type": "integer", "minimum": 0 },
+                    "measured_tokens": { "type": "integer", "minimum": 0 },
+                    "source": { "type": "string" }
+                },
+                "additionalProperties": false
+            }
+        }),
     ]
 }
 
@@ -1337,6 +1413,7 @@ mod tests {
             "kern_create_task",
             "kern_check_policy",
             "kern_report_failure",
+            "kern_record_usage",
         ] {
             assert!(names.contains(&expected), "missing tool {expected}");
         }
@@ -1649,6 +1726,42 @@ mod tests {
         let second_json: Value = serde_json::from_str(&tool_text(&second)).unwrap();
         assert_eq!(second_json["repeated"], true);
         assert_eq!(second_json["record"]["count"], 2);
+    }
+
+    #[test]
+    fn measured_usage_ingestion_tool_records_and_redacts() {
+        let (_tmp, mut ctx) = fixture();
+        let recorded = call_tool(
+            &mut ctx,
+            "kern_record_usage",
+            json!({
+                "operation": "claude-code.turn",
+                "input_tokens": 1200,
+                "output_tokens": 300,
+                "source": "token sk-ant-abcdefghijklmnopqrstuvwxyz123456"
+            }),
+        );
+        assert_eq!(recorded["result"]["isError"], false);
+        let parsed: Value = serde_json::from_str(&tool_text(&recorded)).unwrap();
+        assert_eq!(parsed["event"]["measured_tokens"], 1500);
+        assert!(parsed["event"]["estimated_tokens_saved"].is_null());
+        assert_eq!(parsed["event"]["session_id"], ctx.session_id);
+        assert!(!tool_text(&recorded).contains("sk-ant-abcdefghijklmnopqrstuvwxyz123456"));
+
+        // Missing token counts or inconsistent totals are tool errors.
+        let missing = call_tool(&mut ctx, "kern_record_usage", json!({}));
+        assert_eq!(missing["result"]["isError"], true);
+        let mismatch = call_tool(
+            &mut ctx,
+            "kern_record_usage",
+            json!({ "input_tokens": 2, "output_tokens": 3, "measured_tokens": 6 }),
+        );
+        assert_eq!(mismatch["result"]["isError"], true);
+
+        let summary = ctx.store.usage_summary(None).unwrap();
+        assert_eq!(summary.events, 1);
+        assert_eq!(summary.measured_tokens, 1500);
+        assert_eq!(summary.estimated_tokens_saved, 0);
     }
 
     #[test]

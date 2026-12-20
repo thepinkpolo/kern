@@ -430,6 +430,30 @@ pub enum UsageCommand {
         #[arg(long)]
         since: Option<String>,
     },
+    /// Record measured token usage reported by a harness integration.
+    Record {
+        /// Operation label, e.g. `claude-code.turn`.
+        #[arg(long, default_value = "harness.usage")]
+        operation: String,
+        /// Registered session id the usage belongs to.
+        #[arg(long)]
+        session: Option<String>,
+        /// Reported input tokens.
+        #[arg(long)]
+        input_tokens: Option<i64>,
+        /// Reported output tokens.
+        #[arg(long)]
+        output_tokens: Option<i64>,
+        /// Reported total tokens (must equal input + output when both are given).
+        #[arg(long)]
+        measured_tokens: Option<i64>,
+        /// Provenance label for the measurement, e.g. `claude-code transcript`.
+        #[arg(long)]
+        source: Option<String>,
+        /// Optional JSON object with extra provenance metadata.
+        #[arg(long, value_name = "JSON")]
+        details: Option<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]

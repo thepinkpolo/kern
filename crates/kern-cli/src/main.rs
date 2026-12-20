@@ -1614,7 +1614,7 @@ fn cmd_usage(json: bool, dir: Option<&Path>, command: UsageCommand) -> Result<i3
                 );
                 println!("  Events:                     {}", summary.events);
                 println!(
-                    "  Measured tokens:            {} (when recorded by a harness integration; not populated automatically yet)",
+                    "  Measured tokens:            {} (reported through harness integrations or `kern usage record`; never estimated)",
                     summary.measured_tokens
                 );
                 println!(
@@ -1631,6 +1631,83 @@ fn cmd_usage(json: bool, dir: Option<&Path>, command: UsageCommand) -> Result<i3
                     summary.net_estimated_tokens_saved
                 );
                 println!("Estimates are not measurements. Kern does not claim subscription quota improvements.");
+            }
+        }
+        UsageCommand::Record {
+            operation,
+            session,
+            input_tokens,
+            output_tokens,
+            measured_tokens,
+            source,
+            details,
+        } => {
+            let redactor = util::cli_redactor()?;
+            let operation = redactor.redact(operation.trim()).text;
+            let mut details_map = match details {
+                Some(raw) => {
+                    let value: Value = serde_json::from_str(&raw).map_err(|err| {
+                        KernError::InvalidInput(format!("--details must be valid JSON: {err}"))
+                    })?;
+                    value
+                        .as_object()
+                        .ok_or_else(|| {
+                            KernError::InvalidInput(
+                                "--details must be a JSON object (for example '{}')".into(),
+                            )
+                        })?
+                        .clone()
+                }
+                None => serde_json::Map::new(),
+            };
+            if let Some(source_text) = source.as_deref() {
+                details_map.insert(
+                    "source".into(),
+                    json!(redactor.redact(source_text.trim()).text),
+                );
+            }
+            details_map.insert("reported_by".into(), json!("cli"));
+            if let Some(tokens) = input_tokens {
+                details_map.insert("input_tokens".into(), json!(tokens));
+            }
+            if let Some(tokens) = output_tokens {
+                details_map.insert("output_tokens".into(), json!(tokens));
+            }
+            let event = store.record_measured_usage(
+                session.as_deref(),
+                &operation,
+                input_tokens,
+                output_tokens,
+                measured_tokens,
+                Value::Object(details_map),
+            )?;
+            let audit_details = redactor.redact_json(&json!({
+                "event_id": event.id,
+                "operation": event.operation,
+                "measured_tokens": event.measured_tokens,
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "source": source,
+            }));
+            util::audit(
+                &store,
+                session.as_deref().or(Some("user")),
+                "usage.record",
+                Some(&event.operation),
+                AuditOutcome::Info,
+                audit_details,
+                None,
+            )?;
+            if json {
+                util::print_json(&event)?;
+            } else {
+                println!(
+                    "Recorded usage event #{}: {} measured token(s) for {} (session: {})",
+                    event.id,
+                    event.measured_tokens.unwrap_or(0),
+                    event.operation,
+                    event.session_id.as_deref().unwrap_or("-")
+                );
             }
         }
         UsageCommand::List { limit, since } => {

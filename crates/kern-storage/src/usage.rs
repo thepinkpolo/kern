@@ -65,6 +65,83 @@ impl Store {
             .map_err(map_sqlite)
     }
 
+    /// Record measured token usage reported by a harness integration or wrapper.
+    ///
+    /// At least one of `measured_tokens`, `input_tokens` or `output_tokens` is
+    /// required. When `measured_tokens` is omitted it is derived as the checked
+    /// sum of input and output tokens. When both are supplied they must agree,
+    /// so measured consumption is never silently double-counted or fabricated.
+    /// The session, when present, must already be registered. Measured events
+    /// never carry estimated savings.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_measured_usage(
+        &self,
+        session_id: Option<&str>,
+        operation: &str,
+        input_tokens: Option<i64>,
+        output_tokens: Option<i64>,
+        measured_tokens: Option<i64>,
+        details: serde_json::Value,
+    ) -> Result<UsageEvent> {
+        let operation = operation.trim();
+        if operation.is_empty() {
+            return Err(KernError::InvalidInput(
+                "usage operation must not be empty".into(),
+            ));
+        }
+        if let Some(session_id) = session_id {
+            if self.get_session(session_id)?.is_none() {
+                return Err(KernError::NotFound(format!(
+                    "session `{session_id}` for usage record"
+                )));
+            }
+        }
+        for (label, value) in [
+            ("input_tokens", input_tokens),
+            ("output_tokens", output_tokens),
+            ("measured_tokens", measured_tokens),
+        ] {
+            if value.is_some_and(|tokens| tokens < 0) {
+                return Err(KernError::InvalidInput(format!(
+                    "{label} must not be negative"
+                )));
+            }
+        }
+        if input_tokens.is_none() && output_tokens.is_none() && measured_tokens.is_none() {
+            return Err(KernError::InvalidInput(
+                "provide at least one of measured_tokens, input_tokens or output_tokens".into(),
+            ));
+        }
+        let split = input_tokens
+            .unwrap_or(0)
+            .checked_add(output_tokens.unwrap_or(0));
+        let Some(split) = split else {
+            return Err(KernError::InvalidInput(
+                "input_tokens + output_tokens overflow".into(),
+            ));
+        };
+        let effective = match measured_tokens {
+            Some(measured) => {
+                if (input_tokens.is_some() || output_tokens.is_some()) && measured != split {
+                    return Err(KernError::InvalidInput(format!(
+                        "measured_tokens ({measured}) must equal input_tokens + output_tokens ({split}) when both are supplied"
+                    )));
+                }
+                measured
+            }
+            None => split,
+        };
+        self.record_usage(&NewUsage {
+            session_id: session_id.map(str::to_string),
+            operation: operation.to_string(),
+            measured_tokens: Some(effective),
+            estimated_tokens_saved: None,
+            bytes_returned: 0,
+            overhead_bytes: 0,
+            details,
+        })
+    }
+
     pub fn list_usage(&self, since: Option<&str>, limit: usize) -> Result<Vec<UsageEvent>> {
         let sql = if since.is_some() {
             format!(
@@ -215,5 +292,51 @@ mod tests {
             details: json!({}),
         };
         assert!(store.record_usage(&bad).is_err());
+    }
+
+    #[test]
+    fn measured_usage_ingestion_validates_and_stays_separate_from_estimates() {
+        let store = mem();
+        let session = store
+            .register_session(&kern_core::models::NewSession::new("claude-code"))
+            .unwrap();
+        let event = store
+            .record_measured_usage(
+                Some(&session.id),
+                "harness.turn",
+                Some(1200),
+                Some(300),
+                None,
+                json!({ "source": "transcript" }),
+            )
+            .unwrap();
+        assert_eq!(event.measured_tokens, Some(1500));
+        assert_eq!(event.estimated_tokens_saved, None);
+        assert_eq!(event.session_id.as_deref(), Some(session.id.as_str()));
+
+        let measured = store
+            .record_measured_usage(None, "harness.session", None, None, Some(42), json!({}))
+            .unwrap();
+        assert_eq!(measured.measured_tokens, Some(42));
+
+        // Supplying both split and total must agree.
+        assert!(store
+            .record_measured_usage(None, "x", Some(1), Some(2), Some(4), json!({}))
+            .is_err());
+        assert!(store
+            .record_measured_usage(None, "x", None, None, None, json!({}))
+            .is_err());
+        assert!(store
+            .record_measured_usage(None, "x", Some(-1), None, None, json!({}))
+            .is_err());
+        assert!(store
+            .record_measured_usage(Some("ses_missing"), "x", None, None, Some(1), json!({}))
+            .is_err());
+
+        let summary = store.usage_summary(None).unwrap();
+        assert_eq!(summary.events, 2);
+        assert_eq!(summary.measured_tokens, 1542);
+        assert_eq!(summary.estimated_tokens_saved, 0);
+        assert_eq!(summary.net_estimated_tokens_saved, 0);
     }
 }
