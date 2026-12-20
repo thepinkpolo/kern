@@ -526,10 +526,11 @@ fn command_invokes_kern_hook(command: &str) -> bool {
     false
 }
 
-/// Structured detection: a valid Claude Code settings JSON with a `PreToolUse`
-/// hook handler whose command invokes `kern hook claude-code`. Passing
-/// substrings in unrelated config files does not count as enforcement.
-fn kern_hook_configured(project_root: &Path) -> Option<String> {
+/// Structured detection: valid Claude Code settings JSON with hook handlers
+/// whose command invokes `kern hook claude-code`, keyed by hook event name.
+/// Passing substrings in unrelated config files does not count as enforcement.
+fn kern_hook_event_map(project_root: &Path) -> BTreeMap<String, String> {
+    let mut events = BTreeMap::new();
     for rel in claude_code_settings_candidates() {
         let path = project_root.join(rel);
         let Ok(text) = fs::read_to_string(&path) else {
@@ -538,31 +539,34 @@ fn kern_hook_configured(project_root: &Path) -> Option<String> {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
             continue;
         };
-        let Some(groups) = value
-            .get("hooks")
-            .and_then(|hooks| hooks.get("PreToolUse"))
-            .and_then(|groups| groups.as_array())
-        else {
+        let Some(hooks_map) = value.get("hooks").and_then(|hooks| hooks.as_object()) else {
             continue;
         };
-        for group in groups {
-            let Some(handlers) = group.get("hooks").and_then(|hooks| hooks.as_array()) else {
+        for (event, groups) in hooks_map {
+            let Some(groups) = groups.as_array() else {
                 continue;
             };
-            for handler in handlers {
-                let handler_type = handler.get("type").and_then(|t| t.as_str());
-                if handler_type.is_some_and(|kind| kind != "command") {
+            for group in groups {
+                let Some(handlers) = group.get("hooks").and_then(|hooks| hooks.as_array()) else {
                     continue;
-                }
-                if let Some(command) = handler.get("command").and_then(|c| c.as_str()) {
-                    if command_invokes_kern_hook(command) {
-                        return Some(format!("{rel}: {command}"));
+                };
+                for handler in handlers {
+                    let handler_type = handler.get("type").and_then(|t| t.as_str());
+                    if handler_type.is_some_and(|kind| kind != "command") {
+                        continue;
+                    }
+                    if let Some(command) = handler.get("command").and_then(|c| c.as_str()) {
+                        if command_invokes_kern_hook(command) {
+                            events
+                                .entry(event.clone())
+                                .or_insert_with(|| format!("{rel}: {command}"));
+                        }
                     }
                 }
             }
         }
     }
-    None
+    events
 }
 
 fn policy_has_rules(config: &ProjectConfig) -> bool {
@@ -707,6 +711,8 @@ pub fn run_doctor_with_env(
 
     // ---------------- project level ----------------
     let mut project_report = None;
+    let mut auto_refresh_enabled = None;
+    let mut auto_refresh_interval_seconds = 60u64;
 
     match project {
         None => {
@@ -787,7 +793,10 @@ pub fn run_doctor_with_env(
             };
 
             // Hook detection and policy enforcement expectations
-            let detected_hook = kern_hook_configured(&project.root);
+            auto_refresh_enabled = Some(config.automation.auto_refresh);
+            auto_refresh_interval_seconds = config.automation.refresh_interval_seconds;
+            let hook_events = kern_hook_event_map(&project.root);
+            let detected_hook = hook_events.get("PreToolUse").cloned();
             let kern_hook_detected = detected_hook.is_some();
             report.kern_hook_configured = kern_hook_detected;
             let has_policies = policy_has_rules(&config);
@@ -823,6 +832,29 @@ pub fn run_doctor_with_env(
                 );
             }
 
+            if config.automation.auto_refresh && kern_hook_detected {
+                let required = ["SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"];
+                let missing: Vec<&str> = required
+                    .iter()
+                    .copied()
+                    .filter(|event| !hook_events.contains_key(*event))
+                    .collect();
+                if !missing.is_empty() {
+                    push_diagnostic(
+                        &mut diagnostics,
+                        "automation_hook_incomplete",
+                        "automation",
+                        Severity::Warning,
+                        "Kern hooks do not cover all automatic lifecycle events",
+                        format!(
+                            "A PreToolUse Kern hook is configured, but no structured Kern command was found for: {}.",
+                            missing.join(", ")
+                        ),
+                        Some("Re-run `kern integrate claude-code --yes` to merge missing lifecycle hooks while preserving existing hooks."),
+                    );
+                }
+            }
+
             // Database checks (read-only)
             if !project.db.is_file() {
                 push_diagnostic(
@@ -850,6 +882,7 @@ pub fn run_doctor_with_env(
                         check_integrity(&store, &mut diagnostics);
                         check_fts(&store, &mut diagnostics);
                         check_knowledge(&store, &config, &mut report, &mut diagnostics);
+                        check_index_freshness(project, &config, &store, &mut diagnostics);
                         check_exports(project, &mut diagnostics);
                         check_coordination(&store, &config, &mut report, &mut diagnostics);
                         check_retention(&store, &config, &mut diagnostics);
@@ -893,6 +926,45 @@ pub fn run_doctor_with_env(
     for adapter in &adapters {
         let status = inspect_harness(adapter, project, probe, &mut diagnostics);
         harness_statuses.push(status);
+    }
+
+    if project.is_some() && auto_refresh_enabled == Some(true) {
+        let hook_configured = project_report
+            .as_ref()
+            .is_some_and(|report| report.kern_hook_configured);
+        let mcp_configured = harness_statuses
+            .iter()
+            .any(|status| status.kern_mcp_configured);
+        if hook_configured || mcp_configured {
+            let via = match (hook_configured, mcp_configured) {
+                (true, true) => "Claude Code hooks and MCP",
+                (true, false) => "Claude Code hooks",
+                (false, true) => "MCP server configuration",
+                (false, false) => "none",
+            };
+            push_diagnostic(
+                &mut diagnostics,
+                "automation_wired",
+                "automation",
+                Severity::Ok,
+                "Automatic refresh is wired",
+                format!(
+                    "Automatic refresh is enabled (interval {}s) and integration is detected via {via}. Routine manual `kern index` is not required.",
+                    auto_refresh_interval_seconds
+                ),
+                None,
+            );
+        } else {
+            push_diagnostic(
+                &mut diagnostics,
+                "automation_not_wired",
+                "automation",
+                Severity::Info,
+                "Automatic refresh is not wired to a harness yet",
+                "Kern can refresh automatically when hooks or the MCP server are connected, but no Kern hook or MCP configuration was detected in this project or its harness configs.",
+                Some("Run `kern integrate claude-code --yes` (after reviewing `--print`) or configure the Kern MCP server once in your harness. Manual `kern index` remains available."),
+            );
+        }
     }
 
     // Summary
@@ -1166,6 +1238,74 @@ fn check_knowledge(
             err.to_string(),
             None,
         ),
+    }
+}
+
+fn check_index_freshness(
+    project: &ProjectPaths,
+    config: &ProjectConfig,
+    store: &Store,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let scan = match kern_project::scan_project(project, config) {
+        Ok(scan) => scan,
+        Err(err) => {
+            push_diagnostic(
+                diagnostics,
+                "index_scan_failed",
+                "knowledge",
+                Severity::Warning,
+                "Project files could not be scanned for freshness",
+                err.to_string(),
+                Some("Check file permissions and run `kern doctor --json` for details."),
+            );
+            return;
+        }
+    };
+    let existing = match store.list_indexed_files() {
+        Ok(existing) => existing,
+        Err(err) => {
+            push_diagnostic(
+                diagnostics,
+                "indexed_files_unreadable",
+                "knowledge",
+                Severity::Error,
+                "Indexed files could not be read for freshness comparison",
+                err.to_string(),
+                None,
+            );
+            return;
+        }
+    };
+    let diff = kern_project::diff_files(&scan.files, &existing);
+    let added = diff.new_files.len();
+    let changed = diff.changed_files.len();
+    let removed = diff.removed_paths.len();
+    if added == 0 && changed == 0 && removed == 0 {
+        push_diagnostic(
+            diagnostics,
+            "index_fresh",
+            "knowledge",
+            Severity::Ok,
+            "Project index is fresh",
+            format!(
+                "{} indexed file(s) match the working tree by SHA-256.",
+                scan.files.len()
+            ),
+            None,
+        );
+    } else {
+        push_diagnostic(
+            diagnostics,
+            "index_stale",
+            "knowledge",
+            Severity::Warning,
+            "Project index is out of date",
+            format!(
+                "{added} new, {changed} changed and {removed} removed file(s) are not reflected in the index."
+            ),
+            Some("Run `kern index` now, or connect hooks/MCP once so refresh happens automatically on session and prompt events."),
+        );
     }
 }
 

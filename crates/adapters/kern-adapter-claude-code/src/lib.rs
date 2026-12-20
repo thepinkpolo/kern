@@ -213,6 +213,7 @@ pub fn hook_settings_snippet(kern_command: &str) -> Value {
             "UserPromptSubmit": [{ "hooks": [hook.clone()] }],
             "PostToolUse": [{ "hooks": [hook.clone()] }],
             "PostToolUseFailure": [{ "hooks": [hook.clone()] }],
+            "Stop": [{ "hooks": [hook.clone()] }],
             "SessionEnd": [{ "hooks": [hook] }],
         }
     })
@@ -756,6 +757,7 @@ mod tests {
             "UserPromptSubmit",
             "PostToolUse",
             "PostToolUseFailure",
+            "Stop",
             "SessionEnd",
         ] {
             let entries = hooks[event].as_array().expect("event entries");
@@ -767,7 +769,7 @@ mod tests {
             assert_eq!(event_hooks[0]["command"], "kern hook claude-code");
             assert_eq!(event_hooks[0]["timeout"], 10);
         }
-        assert_eq!(hooks.len(), 6);
+        assert_eq!(hooks.len(), 7);
 
         insta::assert_json_snapshot!(snippet);
     }

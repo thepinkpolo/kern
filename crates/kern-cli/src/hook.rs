@@ -102,13 +102,36 @@ pub fn run_hook(adapter: &str, dir: Option<&Path>) -> Result<i32> {
         );
         return Ok(0);
     }
-    let store = match Store::open(&project.db) {
+    let mut store = match Store::open(&project.db) {
         Ok(store) => store,
         Err(err) => {
             eprintln!("kern hook: cannot open project database: {err}");
             return Ok(0);
         }
     };
+    // Automatic maintenance stays fail-open and happens before the event is
+    // handled so SessionStart/UserPromptSubmit context already reflects the
+    // refreshed index. Session boundaries refresh unconditionally; prompt and
+    // stop events are throttled by automation.refresh_interval_seconds.
+    let force_refresh = matches!(
+        &envelope.event,
+        EventKind::SessionStart { .. } | EventKind::SessionEnd { .. }
+    );
+    let throttled_refresh = matches!(
+        &envelope.event,
+        EventKind::UserPromptSubmit { .. } | EventKind::Stop { .. }
+    );
+    if force_refresh || throttled_refresh {
+        if let Err(err) = kern_project::auto_refresh_project(
+            &project,
+            &config,
+            &mut store,
+            &redactor,
+            force_refresh,
+        ) {
+            eprintln!("kern hook: automatic refresh failed: {err}");
+        }
+    }
     let session = match ensure_session(&store, &envelope, &project) {
         Ok(session) => session,
         Err(err) => {

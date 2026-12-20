@@ -104,7 +104,17 @@ impl McpContext {
         config: &ProjectConfig,
         requested_session: Option<&str>,
     ) -> Result<Self> {
-        let store = Store::open(&project.db)?;
+        let mut store = Store::open(&project.db)?;
+        let redactor = load_redactor();
+        // MCP-only harnesses get automatic index maintenance when the server
+        // starts and on subsequent context calls, throttled by the same
+        // automation settings as hooks. Refresh errors are fail-open so a
+        // transient scan problem never prevents the agent from connecting.
+        if let Err(err) =
+            kern_project::auto_refresh_project(project, config, &mut store, &redactor, true)
+        {
+            eprintln!("kern-mcp: automatic refresh failed: {err}");
+        }
         let session_id = match requested_session {
             Some(id) => {
                 let session = store
@@ -132,8 +142,22 @@ impl McpContext {
             session_id,
             harness: "mcp".to_string(),
             client_info: None,
-            redactor: load_redactor(),
+            redactor,
         })
+    }
+
+    /// Throttled automatic refresh for long-lived MCP sessions.
+    fn auto_refresh(&mut self, force: bool) {
+        let redactor = self.redactor.clone();
+        if let Err(err) = kern_project::auto_refresh_project(
+            &self.project,
+            &self.config,
+            &mut self.store,
+            &redactor,
+            force,
+        ) {
+            eprintln!("kern-mcp: automatic refresh failed: {err}");
+        }
     }
 
     fn record_usage(&self, operation: &str, text: &str, overhead_bytes: i64, details: Value) {
@@ -453,6 +477,8 @@ impl McpContext {
     }
 
     fn tool_context(&mut self, args: &Map<String, Value>) -> Result<String> {
+        // Keep long-lived MCP sessions current without manual `kern index`.
+        self.auto_refresh(false);
         let query = args
             .get("query")
             .and_then(Value::as_str)

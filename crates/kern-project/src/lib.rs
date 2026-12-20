@@ -34,8 +34,9 @@ pub use export::{
 };
 pub use gitinfo::{read_git_summary, GitSummary};
 pub use init::{
-    initialize_project, rebuild_knowledge, rebuild_knowledge_with_redactor, refresh_project,
-    refresh_project_with_redactor, InitOptions, InitReport, RefreshReport,
+    auto_refresh_project, initialize_project, rebuild_knowledge, rebuild_knowledge_with_redactor,
+    refresh_project, refresh_project_with_redactor, InitOptions, InitReport, RefreshReport,
+    AUTO_REFRESH_META_KEY,
 };
 pub use reconstruction::{
     derive_file_knowledge, derive_file_knowledge_with, derive_global_knowledge,

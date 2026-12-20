@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use kern_core::config::{write_kern_gitignore, GlobalConfig, ProjectConfig, CONFIG_HEADER};
-use kern_core::ids::{new_id, now_rfc3339};
+use kern_core::ids::{new_id, now_rfc3339, timestamp_after_seconds};
 use kern_core::models::{KnowledgeEntry, NewAudit, NewKnowledge};
 use kern_core::paths::{KernPaths, ProjectPaths};
 use kern_core::provenance::{KnowledgeKind, Provenance};
@@ -273,6 +273,41 @@ pub fn rebuild_knowledge_with_redactor(
         redactor,
     )?
     .report)
+}
+
+/// Meta key recording the last successful automatic refresh timestamp.
+pub const AUTO_REFRESH_META_KEY: &str = "auto_refresh_at";
+
+/// Refresh automatically when automation is enabled and either `force` is true
+/// (session lifecycle boundaries) or the configured interval has elapsed.
+///
+/// Returns `Ok(None)` when automation is disabled or the refresh is throttled.
+/// A successful refresh records [`AUTO_REFRESH_META_KEY`] and runs through the
+/// same transactional incremental refresh and redacted export path as manual
+/// `kern index`, so automatic and manual behavior cannot diverge.
+pub fn auto_refresh_project(
+    project: &ProjectPaths,
+    config: &ProjectConfig,
+    store: &mut Store,
+    redactor: &Redactor,
+    force: bool,
+) -> Result<Option<RefreshReport>> {
+    if !config.automation.auto_refresh {
+        return Ok(None);
+    }
+    if !force {
+        if let Some(last) = store.get_meta(AUTO_REFRESH_META_KEY)? {
+            let interval =
+                i64::try_from(config.automation.refresh_interval_seconds).unwrap_or(i64::MAX);
+            let cutoff = timestamp_after_seconds(-interval);
+            if last.as_str() >= cutoff.as_str() {
+                return Ok(None);
+            }
+        }
+    }
+    let report = refresh_project_with_redactor(project, config, store, redactor)?;
+    store.set_meta(AUTO_REFRESH_META_KEY, &now_rfc3339())?;
+    Ok(Some(report))
 }
 
 fn refresh_inner(
@@ -981,5 +1016,47 @@ mod tests {
             .any(|e| e.title == "Rust package: fixed 1.0.0"));
         let counts: KnowledgeCounts = store.knowledge_counts().unwrap();
         assert_eq!(counts.total, entries.len() as i64);
+    }
+
+    #[test]
+    fn automatic_refresh_throttles_force_refreshes_and_can_be_disabled() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("auto");
+        fs::create_dir_all(&root).unwrap();
+        fixture_project(&root);
+        let project = ProjectPaths::new(&root);
+        let kerns = KernPaths::with_home(tmp.path().join("home"));
+        initialize_project(
+            &project,
+            &kerns,
+            &GlobalConfig::default(),
+            &InitOptions::default(),
+        )
+        .unwrap();
+        let config = ProjectConfig::load(&project.config).unwrap();
+        let mut store = Store::open(&project.db).unwrap();
+        let redactor = Redactor::new();
+
+        let first = auto_refresh_project(&project, &config, &mut store, &redactor, false)
+            .unwrap()
+            .expect("first automatic refresh should run");
+        assert_eq!(first.added, 0);
+
+        write(&root, "src/auto.rs", "pub fn automatic() {}\n");
+        let skipped =
+            auto_refresh_project(&project, &config, &mut store, &redactor, false).unwrap();
+        assert!(skipped.is_none(), "recent refresh must throttle");
+        assert!(store.get_indexed_file("src/auto.rs").unwrap().is_none());
+
+        let forced = auto_refresh_project(&project, &config, &mut store, &redactor, true)
+            .unwrap()
+            .expect("forced lifecycle refresh should run");
+        assert_eq!(forced.added, 1);
+        assert!(store.get_indexed_file("src/auto.rs").unwrap().is_some());
+
+        let mut disabled = config.clone();
+        disabled.automation.auto_refresh = false;
+        let none = auto_refresh_project(&project, &disabled, &mut store, &redactor, true).unwrap();
+        assert!(none.is_none());
     }
 }
