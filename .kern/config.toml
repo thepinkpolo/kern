@@ -26,6 +26,8 @@ protected_paths = [
     "**/.git/**",
     ".kern/state/**",
     "**/.kern/state/**",
+    ".kern/backups/**",
+    "**/.kern/backups/**",
 ]
 restricted_commands = [
     "rm -rf /",
@@ -43,6 +45,10 @@ approval_commands = [
     "deploy*",
     "npm publish*",
     "cargo publish*",
+    "claude*",
+    "codex*",
+    "opencode*",
+    "t3*",
 ]
 restricted_dependencies = []
 rules = []
@@ -55,5 +61,25 @@ ended_sessions_days = 30
 [coordination]
 lock_ttl_seconds = 1800
 session_stale_seconds = 300
+
+[automation]
+auto_refresh = true
+refresh_interval_seconds = 60
+
+[checks]
+require_for_task_completion = true
+timeout_seconds = 600
+
+[[checks.gates]]
+name = "fmt"
+command = "cargo fmt --all -- --check"
+
+[[checks.gates]]
+name = "clippy"
+command = "cargo clippy --workspace --all-targets -- -D warnings"
+
+[[checks.gates]]
+name = "test"
+command = "cargo test --workspace --all-targets"
 
 [integrations]
