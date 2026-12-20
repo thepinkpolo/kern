@@ -22,7 +22,7 @@ verification.
 | 7 | Agent Doctor accurately reports available and unavailable capabilities. | Met | `kern-doctor` has 12 tests: healthy/unhealthy project, broken hooks/config, advisory-only warning, lifecycle hook completeness, hook binary PATH resolution, stale knowledge/index freshness, automation wiring, coexistence/MCP name conflicts, stale sessions/locks/tasks, plugins, checkpoints, read-only guarantee, PATH probe, PATH/MCP detection, global config errors and structured-enforcement detection (substring decoys in unrelated config/hook commands are **not** counted; a real Claude `PreToolUse` command handler invoking the Kern hook is). Capability registry tests assert honest negative claims (e.g. Roo Code/Aider cannot block). |
 | 8 | Multiple projects remain isolated. | Met | `multiple_projects_remain_isolated` shares one `KERN_HOME` across two projects and asserts project B cannot search project A knowledge while the registry lists both; concurrency tests verify 8 parallel registry registrations keep all entries and 8 concurrent session registrations of one external id produce one row. |
 | 9 | Installation can be safely reversed. | Met | `uninstall_preview_and_apply_remove_only_kern_data` and `purge_home_removes_machine_level_files` verify preview makes no changes and `--yes` removes only `.kern/` + registry entry. `purge_home_preserves_unrelated_files_in_custom_home` verifies unrelated files in `KERN_HOME` survive and the directory is kept non-empty. Restore tests cover preview-only, stale-preview refusal, missing-blob refusal, symlink-escape refusal, traversal rejection and user-confirmed preservation by indexing. |
-| 10 | Automated tests and cross-platform CI pass. | Met locally; hosted CI verified on prior matrix run | Local Windows 11 (rustc 1.100.0): `cargo test --workspace --all-targets` — **278 passed, 0 failed** (22 CLI integration tests, 4 adapter contract-fixture tests, 1 CLI gate-runner test and unit tests across 14 crates); `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo fmt --all -- --check` clean; VitePress docs build passes. Hosted CI run [50279176274](https://github.com/thepinkpolo/kern/actions/runs/50279176274) passed the v0.1.0 update; v0.2.0 CI/release verification is recorded separately when published. |
+| 10 | Automated tests and cross-platform CI pass. | Met locally; hosted CI verified on prior matrix run | Local Windows 11 (rustc 1.100.0): `cargo test --workspace --all-targets` — **278 passed, 0 failed** (22 CLI integration tests, 4 adapter contract-fixture tests, 1 CLI gate-runner test and unit tests across 14 crates); `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo fmt --all -- --check` clean; VitePress docs build passes. Hosted CI run [50279176274](https://github.com/thepinkpolo/kern/actions/runs/50279176274) passed the v0.1.0 update; release workflow run [50596449013](https://github.com/thepinkpolo/kern/actions/runs/50596449013) built all five v0.2.0 targets and published the release successfully. |
 
 ## v0.2.0 production-readiness evidence (2026-12-20)
 
@@ -53,6 +53,11 @@ verification.
   generated state/exports/backups remain ignored and project data is removable
   with `kern uninstall` without touching source, other projects or harness
   configs.
+- **Release published:** [Kern v0.2.0](https://github.com/thepinkpolo/kern/releases/tag/v0.2.0)
+  published the five target archives + checksums from workflow run
+  [50596449013](https://github.com/thepinkpolo/kern/actions/runs/50596449013);
+  all build jobs succeeded. The installed local `kern.exe` was updated to
+  0.2.0 (matching the local release build).
 - **Still pending (maintainer only):** live Claude Code hook execution, live
   Codex/OpenCode MCP tool calls, T3 host injection, automatic transcript token
   readers, native adapters beyond Claude Code and per-adapter verification-state

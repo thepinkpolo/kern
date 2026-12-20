@@ -60,6 +60,10 @@ phase-based roadmap; versions are pre-1.0.
   config with automation, required fmt/clippy/test gates and approval rules for
   harness CLIs), critical project knowledge and a tracked local task; remains
   reversible with `kern uninstall`.
+- **Release published:** [Kern v0.2.0](https://github.com/thepinkpolo/kern/releases/tag/v0.2.0)
+  with five target archives, per-asset `.sha256` files and `SHA256SUMS.txt` via
+  release workflow run [50596449013](https://github.com/thepinkpolo/kern/actions/runs/50596449013)
+  (all build jobs and publish succeeded).
 
 ### Known follow-ups
 
