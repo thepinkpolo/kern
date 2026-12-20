@@ -981,6 +981,25 @@ fn cmd_context(json: bool, dir: Option<&Path>, args: ContextArgs) -> Result<i32>
             return Err(KernError::NotFound(format!("session `{session}`")));
         }
     }
+    if args.recover {
+        let session_id = args.session.clone().ok_or_else(|| {
+            KernError::InvalidInput("--recover requires --session <SESSION_ID>".into())
+        })?;
+        let redactor = util::cli_redactor()?;
+        let request = kern_context::RecoveryRequest {
+            session_id,
+            query: args.query,
+            max_tokens: args.max_tokens,
+            record_usage: true,
+        };
+        let pack = kern_context::build_recovery_pack(&store, &config, &request, &redactor)?;
+        if json || args.show_meta {
+            util::print_json(&pack)?;
+        } else {
+            println!("{}", pack.text);
+        }
+        return Ok(0);
+    }
     let request = kern_context::ContextRequest {
         query: args.query.unwrap_or_default(),
         max_tokens: args.max_tokens,

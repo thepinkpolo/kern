@@ -141,6 +141,9 @@ pub struct ContextArgs {
     /// Session id recorded on the usage event.
     #[arg(long)]
     pub session: Option<String>,
+    /// Build a session recovery bundle (requires --session).
+    #[arg(long)]
+    pub recover: bool,
     /// Print the complete pack object as JSON (same as global --json).
     #[arg(long)]
     pub show_meta: bool,
