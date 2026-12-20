@@ -161,6 +161,7 @@ fn execute_gate(root: &Path, gate: &CheckGate, timeout: Duration) -> GateExecuti
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_gates(
     json: bool,
     project: &ProjectPaths,
@@ -350,6 +351,32 @@ fn list_runs(
     Ok(0)
 }
 
+pub fn cmd_check(json: bool, dir: Option<&Path>, command: CheckCommand) -> Result<i32> {
+    let project = util::discover_project(dir)?;
+    let config = kern_core::config::load_project_config(&project)?;
+    let store = util::open_store(&project)?;
+    let redactor = util::cli_redactor()?;
+    match command {
+        CheckCommand::Run {
+            gate,
+            task,
+            session,
+        } => run_gates(
+            json,
+            &project,
+            &config,
+            &store,
+            &redactor,
+            gate.as_deref(),
+            task.as_deref(),
+            session.as_deref(),
+        ),
+        CheckCommand::List { gate, task, limit } => {
+            list_runs(json, &store, gate.as_deref(), task.as_deref(), limit)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -381,31 +408,5 @@ mod tests {
         let timed_out = execute_gate(tmp.path(), &gate(slow), Duration::from_millis(150));
         assert_eq!(timed_out.status, CheckStatus::TimedOut);
         assert!(timed_out.raw_output.contains("timed out"));
-    }
-}
-
-pub fn cmd_check(json: bool, dir: Option<&Path>, command: CheckCommand) -> Result<i32> {
-    let project = util::discover_project(dir)?;
-    let config = kern_core::config::load_project_config(&project)?;
-    let store = util::open_store(&project)?;
-    let redactor = util::cli_redactor()?;
-    match command {
-        CheckCommand::Run {
-            gate,
-            task,
-            session,
-        } => run_gates(
-            json,
-            &project,
-            &config,
-            &store,
-            &redactor,
-            gate.as_deref(),
-            task.as_deref(),
-            session.as_deref(),
-        ),
-        CheckCommand::List { gate, task, limit } => {
-            list_runs(json, &store, gate.as_deref(), task.as_deref(), limit)
-        }
     }
 }
