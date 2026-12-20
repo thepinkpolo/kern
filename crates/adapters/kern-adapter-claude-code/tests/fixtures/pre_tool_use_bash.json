@@ -1,0 +1,11 @@
+{
+  "session_id": "fixture-session-1",
+  "transcript_path": "~/.claude/projects/fixture/transcript.jsonl",
+  "cwd": "/workspace/fixture",
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "git push origin main"
+  },
+  "tool_use_id": "toolu_fixture_bash_1"
+}

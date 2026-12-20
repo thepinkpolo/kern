@@ -1,0 +1,9 @@
+{
+  "hook_event_name": "PreToolUse",
+  "session_id": 42,
+  "cwd": ["not", "a", "string"],
+  "tool_name": "Bash",
+  "tool_input": "legacy-string-input",
+  "extra_future_field": "ignored",
+  "tool_use_id": null
+}

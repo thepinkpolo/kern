@@ -1,0 +1,12 @@
+{
+  "session_id": "fixture-session-1",
+  "transcript_path": "~/.claude/projects/fixture/transcript.jsonl",
+  "cwd": "/workspace/fixture",
+  "hook_event_name": "PostToolUseFailure",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "cargo test"
+  },
+  "tool_use_id": "toolu_fixture_failure_1",
+  "error": "test failed: expected 3, got 4"
+}

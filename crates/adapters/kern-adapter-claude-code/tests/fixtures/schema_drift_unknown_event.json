@@ -1,0 +1,8 @@
+{
+  "session_id": "fixture-session-1",
+  "cwd": "/workspace/fixture",
+  "hook_event_name": "FutureHarnessEvent",
+  "future_field": {
+    "nested": true
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "session_id": "fixture-session-1",
+  "transcript_path": "~/.claude/projects/fixture/transcript.jsonl",
+  "cwd": "/workspace/fixture",
+  "hook_event_name": "SessionEnd",
+  "reason": "other"
+}

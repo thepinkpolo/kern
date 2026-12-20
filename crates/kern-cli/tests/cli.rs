@@ -1625,3 +1625,87 @@ fn usage_record_and_recovery_cli_workflows_redact_and_persist() {
     let summary = env.json(&["--json", "usage", "summary"]);
     assert_eq!(summary["measured_tokens"], 25);
 }
+
+#[test]
+fn hook_runner_is_fail_open_and_refreshes_automatically_on_session_start() {
+    let env = TestEnv::new();
+    env.init();
+    let before = env.json(&["--json", "status"]);
+    let before_files = before["indexed_files"].as_u64().unwrap();
+    fs::write(
+        env.project.join("src/auto_refreshed.rs"),
+        "pub fn added_between_hooks() -> i32 { 42 }\n",
+    )
+    .unwrap();
+
+    let start_input = r#"{"hook_event_name":"SessionStart","session_id":"ext-auto","cwd":".","source":"startup"}"#;
+    let output = env.run_with_stdin(&["hook", "claude-code"], Some(start_input));
+    assert!(output.status.success());
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let context = response["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(context.starts_with("<kern-context"));
+    let after = env.json(&["--json", "status"]);
+    assert!(
+        after["indexed_files"].as_u64().unwrap() > before_files,
+        "SessionStart hook should refresh the index automatically: before={before_files} after={}",
+        after["indexed_files"]
+    );
+    let audit = env.json(&["--json", "audit", "list", "--action", "project.refresh"]);
+    assert!(!audit.as_array().unwrap().is_empty());
+
+    // Malformed stdin must pass through with exit 0 and no protocol output.
+    let invalid = env.run_with_stdin(&["hook", "claude-code"], Some("{not json"));
+    assert!(invalid.status.success());
+    assert!(invalid.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("invalid JSON"));
+
+    let missing = env.run_with_stdin(&["hook", "claude-code"], Some("{}"));
+    assert!(missing.status.success());
+    assert!(missing.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("hook_event_name"));
+
+    // Unknown future events are recorded as recoverable errors and stay silent.
+    let unknown = env.run_with_stdin(
+        &["hook", "claude-code"],
+        Some(r#"{"hook_event_name":"FutureEvent","session_id":"ext-auto"}"#),
+    );
+    assert!(unknown.status.success());
+    assert!(unknown.stdout.is_empty());
+    let errors = env.json(&["--json", "audit", "list", "--action", "hook.error"]);
+    assert!(errors
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|record| record["subject"].is_null() && record["outcome"] == "error"));
+
+    // A broken project config fails open rather than breaking the agent harness.
+    let config_path = env.project.join(".kern/config.toml");
+    let config_bytes = fs::read(&config_path).unwrap();
+    fs::write(&config_path, "not = [valid toml").unwrap();
+    let broken = env.run_with_stdin(
+        &["hook", "claude-code"],
+        Some(r#"{"hook_event_name":"SessionStart","session_id":"ext-auto"}"#),
+    );
+    assert!(broken.status.success());
+    assert!(broken.stdout.is_empty());
+    assert!(!broken.stderr.is_empty());
+    fs::write(&config_path, config_bytes).unwrap();
+
+    // Outside an initialized project the hook passes through.
+    let plain = env._tmp.path().join("not-a-project");
+    fs::create_dir_all(&plain).unwrap();
+    let plain_arg = plain.to_string_lossy().to_string();
+    let outside = env.run_with_stdin(
+        &["--dir", &plain_arg, "hook", "claude-code"],
+        Some(start_input),
+    );
+    assert!(outside.status.success());
+    assert!(outside.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&outside.stderr).contains("no initialized Kern project"));
+
+    // Unknown adapters are direct usage errors and fail loudly.
+    let unknown_adapter = env.run(&["hook", "not-an-adapter"]);
+    assert!(!unknown_adapter.status.success());
+}

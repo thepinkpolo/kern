@@ -1916,6 +1916,54 @@ mod tests {
     }
 
     #[test]
+    fn mcp_open_and_context_refresh_the_index_automatically() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("auto-project");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"auto-mcp\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("src/lib.rs"), "pub fn initial() {}\n").unwrap();
+        let project = ProjectPaths::new(&root);
+        let kerns = KernPaths::with_home(tmp.path().join("home"));
+        kern_project::initialize_project(
+            &project,
+            &kerns,
+            &GlobalConfig::default(),
+            &kern_project::InitOptions::default(),
+        )
+        .unwrap();
+        let config = ProjectConfig::load(&project.config).unwrap();
+
+        std::fs::write(root.join("src/first_auto.rs"), "pub fn first() {}\n").unwrap();
+        let mut ctx = McpContext::open(&project, &config, None).unwrap();
+        assert!(
+            ctx.store
+                .get_indexed_file("src/first_auto.rs")
+                .unwrap()
+                .is_some(),
+            "MCP open should refresh automatically"
+        );
+
+        std::fs::write(root.join("src/second_auto.rs"), "pub fn second() {}\n").unwrap();
+        // Force the throttle window open deterministically.
+        ctx.store
+            .set_meta(kern_project::AUTO_REFRESH_META_KEY, "2000-01-01T00:00:00Z")
+            .unwrap();
+        let response = call_tool(&mut ctx, "kern_context", json!({ "query": "auto" }));
+        assert_eq!(response["result"]["isError"], false);
+        assert!(
+            ctx.store
+                .get_indexed_file("src/second_auto.rs")
+                .unwrap()
+                .is_some(),
+            "MCP context call should refresh after the throttle window"
+        );
+    }
+
+    #[test]
     fn serve_io_round_trip() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("project");
