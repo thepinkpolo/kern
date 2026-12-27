@@ -30,7 +30,8 @@ python benchmarks/ab/run_ab.py \
 - `--tasks` accepts a comma-separated list of task ids (omit it for all tasks).
 - `--dry-run` prints the planned clones, Kern setup, Claude commands, and
   grading commands without creating anything or invoking a model.
-- `--with-mcp` additionally passes `--mcp-config .mcp.json` in the `on` arm.
+- The `on` arm loads Kern's MCP server with `--mcp-config .mcp.json`, because
+  real installs do and its tool list costs tokens. `--no-mcp` leaves it out.
   `--strict-mcp-config` stays on in both arms so user-level MCP servers never
   load; only the project `.mcp.json` (which `kern integrate` creates in the
   `on` arm) is added.
@@ -60,7 +61,7 @@ python benchmarks/ab/run_ab.py \
    ```
 
    `--setting-sources project,local` keeps the user's global hooks/settings
-   out of both arms. With `--with-mcp`, the `on` arm adds
+   out of both arms. Unless `--no-mcp` is given, the `on` arm adds
    `--mcp-config .mcp.json` (strict mode remains enabled).
 7. Parses `stream-json`, grading deterministically after the agent finishes.
 8. Cleans the temporary clone, including read-only `.git` files.
@@ -180,7 +181,7 @@ Tests cover stream parsing, split-message/tool dedupe, usage fallback,
 regex/files/command grading, hidden-file copy timing, score fractions, resume,
 summary stats and paired bootstrap CIs including/excluding zero, timeouts,
 arm setup/cleanup (including PATH isolation and readonly `.git` cleanup), and
-`--dry-run` / `--with-mcp`. They never invoke real `claude`, `codex`, or
+`--dry-run` / `--no-mcp`. They never invoke real `claude`, `codex`, or
 `opencode`.
 
 `fake_claude.py` reads an optional JSON scenario from `FAKE_CLAUDE_SCENARIO`
@@ -189,6 +190,12 @@ is set it appends one JSON line per invocation with argv, prompt, cwd, and
 layout/env facts for tests. A `.py` path passed to `--claude` is launched with
 the current Python interpreter.
 
+## Failed runs
+
+A run that times out or crashes reports few or no tokens. Its pair is left out
+of token, cost and time statistics, and still counts in `pass_rate` and
+`score`. Each metric reports its own `n_pairs`.
+
 ## Known gaps
 
 - Only the `claude-code` harness is covered.
@@ -196,7 +203,7 @@ the current Python interpreter.
   paired bootstrap CI for noise rather than treating one run as decisive.
 - Hidden code-change tests compile Cargo per clone; the shared target cache
   helps dependency builds but each clone still recompiles path crates.
-- `--with-mcp` keeps `--strict-mcp-config` in both arms for fairness, so the
+- `--strict-mcp-config` is kept in both arms for fairness, so the
   `on` arm gets only the project `.mcp.json` Kern wrote.
 - Windows real-CLI integration was validated with fakes and a dry-run; actual
   Claude CLI behavior depends on the installed `claude` version accepting the

@@ -79,7 +79,7 @@ impl Env {
         let path = self.project.parent().unwrap().join(name);
         let edited = self.project.join("src/invoice.js");
         let lines = [
-            json!({"type":"user","message":{"content":"Round the tax per line"}}),
+            json!({"type":"user","message":{"content":"Round the tax per line, key sk-ant-REDACTED"}}),
             json!({"type":"assistant","message":{"id":"m1","model":"claude-haiku-5-5",
                 "usage":{"input_tokens":10,"output_tokens":20,"cache_read_input_tokens":context_tokens,"cache_creation_input_tokens":0},
                 "content":[{"type":"tool_use","id":"t1","name":"Edit","input":{"file_path":edited}},{"type":"text","text":"Rounding now happens per line."}]}}),
@@ -108,10 +108,16 @@ fn hooks_stay_silent_when_there_is_nothing_worth_saying() {
 #[test]
 fn explicit_rules_and_decisions_reach_later_sessions_once() {
     let env = Env::new();
-    let saved = env.prompt("s1", "Kural: API anahtarları asla loglanmaz.");
+    let saved = env.prompt("s1", "Kern kural: API anahtarları asla loglanmaz.");
     assert!(saved["systemMessage"].as_str().unwrap().contains("saved"));
-    env.prompt("s1", "Decision: invoice tax is rounded per line item.");
-    assert_eq!(env.prompt("s1", "Note: this is ordinary text"), Value::Null);
+    env.prompt("s1", "kern decision: invoice tax is rounded per line item.");
+    for ordinary in [
+        "Rule: of thumb question, why does this fail?",
+        "Kural: bu metin yapıştırıldı",
+        "kern rule of thumb: ordinary text here",
+    ] {
+        assert_eq!(env.prompt("s1", ordinary), Value::Null, "{ordinary}");
+    }
 
     let start = env.hook("s2", "SessionStart", json!({"source": "startup"}));
     assert!(context(&start).contains("asla loglanmaz"));
@@ -144,6 +150,29 @@ fn an_ended_session_is_handed_to_the_next_one_but_a_parallel_one_is_not() {
     let next = env.hook("s3", "SessionStart", json!({"source": "clear"}));
     assert!(context(&next).contains("Round the tax per line"));
     assert!(context(&next).contains("src/invoice.js"));
+    // Neither the handoff nor the stored state may carry the secret.
+    assert!(!context(&next).contains("abcdefghijklmnop"));
+    let database = env.project.join(".kern/state");
+    for entry in fs::read_dir(database).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            let bytes = fs::read(&path).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(!text.contains("abcdefghijklmnop"), "{path:?}");
+        }
+    }
+}
+
+#[test]
+fn the_guard_works_without_a_usable_database() {
+    let env = Env::new();
+    fs::write(env.project.join(".kern/state/kern.db"), "not a database").unwrap();
+    let write = json!({"tool_name": "Write", "tool_input": {"file_path": ".env", "content": "x"}});
+    let denied = env.hook("s1", "PreToolUse", write);
+    assert_eq!(denied["hookSpecificOutput"]["permissionDecision"], "deny");
+    let push = json!({"tool_name": "PowerShell", "tool_input": {"command": "git push"}});
+    let asked = env.hook("s1", "PreToolUse", push);
+    assert_eq!(asked["hookSpecificOutput"]["permissionDecision"], "ask");
 }
 
 #[test]

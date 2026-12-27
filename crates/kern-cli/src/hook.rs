@@ -100,6 +100,25 @@ pub fn run_hook(adapter: &str, dir: Option<&Path>) -> Result<i32> {
             return Ok(0);
         }
     };
+    // The guard comes first and needs no database, so a busy or damaged one can
+    // never switch it off.
+    let guarded = match &envelope.event {
+        EventKind::PreToolUse { tool, input, .. } => {
+            match guard_tool(&project, &config, &redactor, tool, input) {
+                Ok(Some(guarded)) => {
+                    print_response(&guarded.response);
+                    Some(guarded)
+                }
+                // Allowed calls are the vast majority: stay silent and fast.
+                Ok(None) => return Ok(0),
+                Err(err) => {
+                    eprintln!("kern hook: policy evaluation failed: {err}");
+                    return Ok(0);
+                }
+            }
+        }
+        _ => None,
+    };
     if !project.db.is_file() && matches!(envelope.event, EventKind::SessionStart { .. }) {
         // A fresh clone carries `.kern/config.toml` but no private state.
         let options = kern_project::InitOptions::default();
@@ -121,6 +140,14 @@ pub fn run_hook(adapter: &str, dir: Option<&Path>) -> Result<i32> {
             return Ok(0);
         }
     };
+    if let Some(guarded) = guarded {
+        let recorded = ensure_session(&store, &envelope, &project)
+            .and_then(|session| guarded.record(&store, &session.id));
+        if let Err(err) = recorded {
+            eprintln!("kern hook: cannot record the policy decision: {err}");
+        }
+        return Ok(0);
+    }
     // Automatic maintenance stays fail-open and happens before the event is
     // handled so SessionStart/UserPromptSubmit context already reflects the
     // refreshed index. Session boundaries refresh unconditionally; prompt and
@@ -155,7 +182,6 @@ pub fn run_hook(adapter: &str, dir: Option<&Path>) -> Result<i32> {
     let response = match handle_event(
         &store,
         &project,
-        &config,
         &redactor,
         &session.id,
         &envelope.event,
@@ -168,17 +194,95 @@ pub fn run_hook(adapter: &str, dir: Option<&Path>) -> Result<i32> {
         }
     };
     if let Some(response) = response {
-        let mut stdout = std::io::stdout().lock();
-        if let Err(err) = writeln!(
-            stdout,
-            "{}",
-            serde_json::to_string(&response).unwrap_or_default()
-        ) {
-            eprintln!("kern hook: failed to write response: {err}");
-        }
-        let _ = stdout.flush();
+        print_response(&response);
     }
     Ok(0)
+}
+
+fn print_response(response: &Value) {
+    let mut stdout = std::io::stdout().lock();
+    if let Err(err) = writeln!(stdout, "{response}").and_then(|()| stdout.flush()) {
+        eprintln!("kern hook: failed to write response: {err}");
+    }
+}
+
+/// A tool call that policy denies or wants approved.
+struct Guarded {
+    response: Value,
+    outcome: AuditOutcome,
+    target: String,
+    details: Value,
+    rule_id: Option<String>,
+}
+
+impl Guarded {
+    fn record(&self, store: &Store, session_id: &str) -> Result<()> {
+        util::audit(
+            store,
+            Some(session_id),
+            "hook.pre_tool_use",
+            Some(&self.target),
+            self.outcome,
+            self.details.clone(),
+            self.rule_id.as_deref(),
+        )
+    }
+}
+
+/// `None` means the call is allowed or not covered by any policy.
+fn guard_tool(
+    project: &ProjectPaths,
+    config: &kern_core::config::ProjectConfig,
+    redactor: &Redactor,
+    tool: &str,
+    input: &Value,
+) -> Result<Option<Guarded>> {
+    let Some(mapped) = tool_action(tool, input) else {
+        return Ok(None);
+    };
+    let target = match mapped.kind {
+        kern_core::action::ActionKind::FileWrite | kern_core::action::ActionKind::FileDelete => {
+            kern_core::action::relativize_to_root(&project.root, &mapped.target)
+        }
+        _ => mapped.target.clone(),
+    };
+    let decision =
+        PolicyEngine::new(&config.policy)?.evaluate(&Action::new(mapped.kind, target.clone()));
+    let reason = redactor.redact(&decision.reason).text;
+    let (outcome, response) = match decision.effect {
+        Effect::Allow => return Ok(None),
+        Effect::RequireApproval => (
+            AuditOutcome::RequireApproval,
+            PreToolDecision::Ask {
+                reason: format!("Kern policy requires approval: {reason}"),
+            },
+        ),
+        Effect::Deny => (
+            AuditOutcome::Deny,
+            PreToolDecision::Deny {
+                reason: format!("Kern policy denied this action: {reason}"),
+            },
+        ),
+    };
+    let Some(response) = pre_tool_use_output(&response) else {
+        return Ok(None);
+    };
+    let target = redactor.redact(&target).text;
+    let preview = redactor.redact(&input.to_string()).text;
+    Ok(Some(Guarded {
+        response,
+        outcome,
+        target: format!("{}:{target}", mapped.kind.as_str()),
+        details: redactor.redact_json(&json!({
+            "tool": tool,
+            "input_preview": util::truncate(&preview, 2000),
+            "decision": decision,
+        })),
+        rule_id: decision
+            .matched_rules
+            .first()
+            .map(|rule| rule.rule_id.clone()),
+    }))
 }
 
 /// Resume an existing harness session by external id or register a new one.
@@ -226,7 +330,6 @@ fn ensure_session(
 fn handle_event(
     store: &Store,
     project: &ProjectPaths,
-    config: &kern_core::config::ProjectConfig,
     redactor: &Redactor,
     session_id: &str,
     event: &EventKind,
@@ -274,66 +377,6 @@ fn handle_event(
                 .as_object()
                 .is_some_and(|object| !object.is_empty())
                 .then_some(response))
-        }
-        EventKind::PreToolUse {
-            tool,
-            input,
-            tool_use_id,
-        } => {
-            let Some(mapped) = tool_action(tool, input) else {
-                // Read-only or unknown tool: no policy action, no stdout.
-                return Ok(None);
-            };
-            let engine = PolicyEngine::new(&config.policy)?;
-            let target = match mapped.kind {
-                kern_core::action::ActionKind::FileWrite
-                | kern_core::action::ActionKind::FileDelete => {
-                    kern_core::action::relativize_to_root(&project.root, &mapped.target)
-                }
-                _ => mapped.target.clone(),
-            };
-            let action =
-                Action::new(mapped.kind, target.clone()).with_session(session_id.to_string());
-            let decision = engine.evaluate(&action);
-            let outcome = match decision.effect {
-                Effect::Allow => AuditOutcome::Allow,
-                Effect::RequireApproval => AuditOutcome::RequireApproval,
-                Effect::Deny => AuditOutcome::Deny,
-            };
-            let raw_input: String = redactor.redact(&input.to_string()).text;
-            let redacted_input = util::truncate(&raw_input, 2000);
-            let redacted_target = redactor.redact(&target).text;
-            let audit_details = redactor.redact_json(&json!({
-                "tool": tool,
-                "tool_use_id": tool_use_id,
-                "action": mapped.kind.as_str(),
-                "target": redacted_target,
-                "input_preview": redacted_input,
-                "decision": decision,
-            }));
-            util::audit(
-                store,
-                Some(session_id),
-                "hook.pre_tool_use",
-                Some(&format!("{}:{}", mapped.kind.as_str(), redacted_target)),
-                outcome,
-                audit_details,
-                decision
-                    .matched_rules
-                    .first()
-                    .map(|rule| rule.rule_id.as_str()),
-            )?;
-            let reason = redactor.redact(&decision.reason).text;
-            let decision = match decision.effect {
-                Effect::Allow => PreToolDecision::Allow,
-                Effect::RequireApproval => PreToolDecision::Ask {
-                    reason: format!("Kern policy requires approval: {reason}"),
-                },
-                Effect::Deny => PreToolDecision::Deny {
-                    reason: format!("Kern policy denied this action: {reason}"),
-                },
-            };
-            Ok(pre_tool_use_output(&decision))
         }
         EventKind::PostToolUse {
             tool,
@@ -400,7 +443,7 @@ fn handle_event(
             Ok(None)
         }
         EventKind::Stop { reason } => {
-            update_transcript_state(store, session_id, raw)?;
+            update_transcript_state(store, redactor, session_id, raw)?;
             util::audit(
                 store,
                 Some(session_id),
@@ -413,7 +456,7 @@ fn handle_event(
             Ok(None)
         }
         EventKind::SessionEnd { reason } => {
-            if let Err(err) = update_transcript_state(store, session_id, raw) {
+            if let Err(err) = update_transcript_state(store, redactor, session_id, raw) {
                 eprintln!("kern hook: cannot read transcript: {err}");
             }
             store.end_session(session_id)?;
@@ -444,7 +487,9 @@ fn handle_event(
             )?;
             Ok(None)
         }
-        EventKind::Notification { .. }
+        // PreToolUse was answered before the database was opened.
+        EventKind::PreToolUse { .. }
+        | EventKind::Notification { .. }
         | EventKind::TaskUpdate { .. }
         | EventKind::FileChanged { .. } => Ok(None),
     }
@@ -481,7 +526,12 @@ fn load_transcript_state(store: &Store, session_id: &str) -> Result<TranscriptSt
         .unwrap_or_default())
 }
 
-fn update_transcript_state(store: &Store, session_id: &str, raw: &Value) -> Result<()> {
+fn update_transcript_state(
+    store: &Store,
+    redactor: &Redactor,
+    session_id: &str,
+    raw: &Value,
+) -> Result<()> {
     let Some(path) = raw.get("transcript_path").and_then(Value::as_str) else {
         return Ok(());
     };
@@ -495,6 +545,14 @@ fn update_transcript_state(store: &Store, session_id: &str, raw: &Value) -> Resu
     let mut transcript: TranscriptState =
         serde_json::from_value(state["transcript"].clone()).unwrap_or_default();
     transcript.update_from_file(path)?;
+    // Conversation text is stored only after secrets are masked.
+    for text in transcript
+        .recent_prompts
+        .iter_mut()
+        .chain(&mut transcript.last_assistant_text)
+    {
+        *text = redactor.redact(text).text;
+    }
     state["transcript"] = serde_json::to_value(&transcript)?;
     store.set_session_state(session_id, &state)
 }
@@ -562,8 +620,9 @@ fn context_size_notice(store: &Store, session_id: &str) -> Result<Option<String>
     )))
 }
 
-/// Save a prompt that starts with an explicit marker such as `Decision:` or
-/// `Kural:`. Nothing is ever guessed from ordinary prompts.
+/// Save a prompt that is explicitly addressed to Kern: `kern rule: ...`,
+/// `kern decision: ...`, `kern remember: ...` (or `kural`, `karar`, `hatırla`).
+/// A bare `Rule:` is ordinary text, and nothing is ever guessed.
 fn record_explicit_knowledge(
     store: &Store,
     redactor: &Redactor,
@@ -574,7 +633,12 @@ fn record_explicit_knowledge(
     let Some((marker, body)) = first.split_once(':') else {
         return Ok(None);
     };
-    let (kind, critical) = match marker.trim().to_lowercase().as_str() {
+    let marker = marker.to_lowercase();
+    let mut words = marker.split_whitespace();
+    let (Some("kern"), Some(word), None) = (words.next(), words.next(), words.next()) else {
+        return Ok(None);
+    };
+    let (kind, critical) = match word {
         "decision" | "karar" => (KnowledgeKind::Decision, false),
         "rule" | "kural" => (KnowledgeKind::Constraint, true),
         "remember" | "hatırla" | "convention" => (KnowledgeKind::Convention, false),
@@ -638,7 +702,9 @@ fn condense_response(
     let Some(stdout) = response.get("stdout").and_then(Value::as_str) else {
         return Ok(None);
     };
-    if !plain || flagged {
+    // The saved log is redacted, so an output that redaction would change could
+    // not be recovered in full. Leave those as they are.
+    if !plain || flagged || redactor.redact(stdout).text != stdout {
         return Ok(None);
     }
     let dir = project.state_dir.join("outputs");
@@ -653,7 +719,7 @@ fn condense_response(
     };
     // Without the full log on disk nothing may be hidden from the agent.
     fs::create_dir_all(&dir)?;
-    fs::write(&path, redactor.redact(stdout).text)?;
+    fs::write(&path, stdout)?;
     prune_outputs(&dir);
     let saved = stdout.len().saturating_sub(condensed.text.len()) / 4;
     store.record_usage(&NewUsage {

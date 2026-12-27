@@ -55,6 +55,8 @@ def claude(args, clone, env, prompt, resume=None):
         "--setting-sources", "project,local", "--strict-mcp-config",
         "--dangerously-skip-permissions",
     ]
+    if (Path(clone) / ".mcp.json").is_file():
+        command += ["--mcp-config", ".mcp.json"]
     if resume:
         command += ["--resume", resume]
     started = time.monotonic()

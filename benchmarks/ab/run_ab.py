@@ -1101,7 +1101,8 @@ def compute_stats(records: list[dict[str, Any]]) -> dict[str, Any]:
     for rec in records:
         values = _metric_values(rec)
         for name in metric_names:
-            columns[name].append(values[name])
+            if rec.get("status") == "ok" or name in ("pass_rate", "score"):
+                columns[name].append(values[name])
     metrics: dict[str, dict[str, Any]] = {}
     for name in metric_names:
         vals = columns[name]
@@ -1155,8 +1156,15 @@ def compute_paired(
         "score",
     ]
     out: dict[str, Any] = {}
-    n_pairs = len(complete)
     for name in metric_names:
+        # A run that died early reports few or no tokens; counting it would make
+        # its arm look cheap. Failures still count in pass_rate and score.
+        usable = complete
+        if name not in ("pass_rate", "score"):
+            usable = [
+                p for p in complete if all(p[arm].get("status") == "ok" for arm in ARMS)
+            ]
+        n_pairs = len(usable)
         if n_pairs == 0:
             out[name] = {
                 "n_pairs": 0,
@@ -1167,11 +1175,11 @@ def compute_paired(
                 "relative_change_pct": None,
                 "ci95_relative_pct": None,
                 "ci95_relative_includes_zero": None,
-                "interpretation": "no complete off/on pairs",
+                "interpretation": "no pair finished in both arms",
             }
             continue
-        off_vals = [_metric_values(p["off"])[name] for p in complete]
-        on_vals = [_metric_values(p["on"])[name] for p in complete]
+        off_vals = [_metric_values(p["off"])[name] for p in usable]
+        on_vals = [_metric_values(p["on"])[name] for p in usable]
         diffs = [on - off for off, on in zip(off_vals, on_vals)]
         mean_off = _mean(off_vals) or 0.0
         mean_on = _mean(on_vals) or 0.0
@@ -1431,9 +1439,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--timeout", type=float, default=300.0, help="Per-agent timeout in seconds (default: 300)")
     parser.add_argument("--dry-run", action="store_true", help="Print commands without running")
     parser.add_argument(
-        "--with-mcp",
-        action="store_true",
-        help="Also pass --mcp-config .mcp.json in the on arm (strict-mcp-config stays on both arms)",
+        "--no-mcp",
+        dest="with_mcp",
+        action="store_false",
+        help="Leave Kern's MCP server out of the on arm. Real installs load it, so this hides overhead",
     )
     parser.add_argument(
         "--grade-timeout",

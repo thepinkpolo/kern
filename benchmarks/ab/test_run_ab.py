@@ -748,7 +748,7 @@ class IntegrationTests(unittest.TestCase):
             self.assertIn("--setting-sources", entry["argv"])
             self.assertIn("project,local", entry["argv"])
             self.assertIn("--strict-mcp-config", entry["argv"])
-            self.assertNotIn("--mcp-config", entry["argv"])
+            self.assertEqual("--mcp-config" in entry["argv"], entry["has_kern_home"])
             self.assertNotIn(entry["prompt"], entry["argv"])
             self.assertFalse(entry["bench_ab_exists"])
             self.assertFalse(entry["claude_md_exists"])
@@ -832,7 +832,24 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(summary["by_arm"]["off"]["passed"], 0)
         self.assertEqual(summary["by_arm"]["on"]["passed"], 0)
 
-    def test_dry_run_prints_commands_and_with_mcp(self) -> None:
+    def test_failed_runs_do_not_make_an_arm_look_cheap(self) -> None:
+        def run(arm, rep, status, tokens):
+            return {
+                "task": "t", "arm": arm, "rep": rep, "status": status,
+                "passed": status == "ok", "weighted_tokens": tokens,
+            }
+
+        records = [
+            run("off", 1, "ok", 100), run("on", 1, "ok", 90),
+            run("off", 2, "ok", 100), run("on", 2, "timeout", 0),
+        ]
+        paired = run_ab.compute_paired(records, 1)
+        self.assertEqual(paired["weighted_tokens"]["n_pairs"], 1)
+        self.assertEqual(paired["pass_rate"]["n_pairs"], 2)
+        stats = run_ab.compute_stats([r for r in records if r["arm"] == "on"])
+        self.assertEqual(stats["metrics"]["weighted_tokens"]["mean"], 90)
+
+    def test_dry_run_loads_mcp_unless_disabled(self) -> None:
         dry_out = self.root / "dry out"
         args = self._args("understand-hook-normalization", "--dry-run")
         # Replace --out with dry_out to ensure nothing is created.
@@ -851,16 +868,15 @@ class IntegrationTests(unittest.TestCase):
         self.assertIn("prompt on stdin", out)
         self.assertIn("-p", out)
         self.assertIn("understand-hook-normalization", out)
-        self.assertNotIn("--mcp-config", out)
+        self.assertIn("--mcp-config .mcp.json", out)
 
-        with_mcp = self._args(
-            "understand-hook-normalization", "--dry-run", "--with-mcp"
+        no_mcp = self._args(
+            "understand-hook-normalization", "--dry-run", "--no-mcp"
         )
-        index = with_mcp.index("--out")
-        with_mcp[index + 1] = str(dry_out)
-        result_mcp = self._run(with_mcp)
-        self.assertIn("--mcp-config", result_mcp.stdout)
-        self.assertIn(".mcp.json", result_mcp.stdout)
+        index = no_mcp.index("--out")
+        no_mcp[index + 1] = str(dry_out)
+        result_mcp = self._run(no_mcp)
+        self.assertNotIn("--mcp-config", result_mcp.stdout)
         self.assertFalse(dry_out.exists())
 
     def test_remove_tree_handles_read_only_git_files(self) -> None:
