@@ -239,6 +239,7 @@ fn handle_event(
                 return Ok(None);
             }
             store.clear_injected(session_id)?;
+            kern_core::config::write_kern_search_ignore(project)?;
             let handoff = previous_handoff(store, project, redactor, session_id, source)?;
             let Some(brief) = session_brief(store, handoff.as_deref())? else {
                 return Ok(None);
