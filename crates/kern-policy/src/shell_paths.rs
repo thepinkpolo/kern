@@ -470,7 +470,7 @@ fn extract_paths_from_tokens(tokens: &[String], piped_inputs: &[String], out: &m
             }
             out.extend(parsed.positionals);
         }
-        "cp" => {
+        "cp" | "ln" => {
             let parsed = parse_unix_args(args, &["--suffix", "--target-directory"], &['S', 't']);
             if let Some(dir) = parsed.option_value(&["--target-directory", "-t"]) {
                 out.push(dir.to_string());
@@ -1422,7 +1422,10 @@ fn ps_target_is_home_like(target: &str) -> bool {
 }
 
 fn is_ps_enumerator(command: &str) -> bool {
-    matches!(command, "get-childitem" | "gci" | "ls" | "dir")
+    matches!(
+        command,
+        "get-childitem" | "gci" | "ls" | "dir" | "get-item" | "gi"
+    )
 }
 
 fn extract_ps_enumerator_paths(args: &[String]) -> Vec<String> {

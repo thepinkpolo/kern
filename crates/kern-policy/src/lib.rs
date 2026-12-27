@@ -1405,7 +1405,8 @@ fn strip_one_wrapper(tokens: &[String]) -> Option<Vec<String>> {
         "timeout" => &["-s", "-k", "--signal", "--kill-after"],
         "xargs" => &["-I", "-n", "-L", "-P", "-d", "-s", "-E", "-a"],
         "time" | "nohup" | "exec" | "command" | "builtin" => &[],
-        _ => return None,
+        // `NAME=value command` runs `command`.
+        _ => return (index > 0).then(|| tokens[index..].to_vec()),
     };
     let mut next = index + 1;
     while next < tokens.len() {
@@ -1971,6 +1972,25 @@ mod tests {
                 Effect::RequireApproval,
                 "expected approval for `{command}`, got {decision:?}"
             );
+        }
+    }
+
+    #[test]
+    fn assignments_links_and_piped_items_do_not_hide_an_action() {
+        let engine = PolicyEngine::new(&PolicySection::default()).unwrap();
+        for command in [
+            "FOO=1 git push",
+            "A=1 B=2 sudo git push",
+            "FOO=1 rm .env",
+            "ln -sf other .env",
+            "Get-Item .env | Remove-Item",
+        ] {
+            let decision = evaluate(&engine, ActionKind::Command, command);
+            assert_ne!(decision.effect, Effect::Allow, "{command}");
+        }
+        for command in ["FOO=1 cargo test", "FOO=1", "ln -s a b", "Get-Item .env"] {
+            let decision = evaluate(&engine, ActionKind::Command, command);
+            assert_eq!(decision.effect, Effect::Allow, "{command}");
         }
     }
 
