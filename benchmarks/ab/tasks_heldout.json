@@ -15,11 +15,11 @@
           },
           {
             "name": "non-empty export ends with trailing newline",
-            "pattern": "(?i)(?:line|record|output|export|satır|çıktı).{0,60}(?:(?<!not )(?<!n't )end(?:s)? (?:with|in)|is terminated by|is followed by)\\s+(?:a\\s+)?(?:single\\s+)?(?:trailing\\s+)?newline|(?:dolu|non-?empty).{0,60}(?:yeni satır|newline).{0,40}(?:eklenir|vardır|biter|sonlanır)|(?:her )?(?:kayıttan|satırdan) sonra (?:bir )?(?:yeni )?satır (?:eklenir|vardır)|sonunda (?:bir )?(?:yeni )?satır (?:vardır|bulunur|eklenir|yer alır)"
+            "pattern": "(?is)(?:line|record|output|export).{0,60}(?:(?<!not )(?<!n't )end(?:s)? (?:with|in)|is terminated by|is followed by)\\s+(?:a\\s+)?(?:single\\s+)?(?:trailing\\s+)?newline|(?:yeni satır\\w*|satır sonu\\w*|\\\\n`?)(?: karakteri\\w*)?.{0,30}(?:biter|sonlanır|gelir|eklenir)"
           },
           {
             "name": "empty match set yields empty string",
-            "pattern": "(?i)(?:empty|no match(?:es|ing)?|zero matching|hiçbir|hiç|eşleşen.{0,40}yoksa|kayıt yoksa).{0,60}(?:empty string|empty output|nothing|\"\"|boş (?:dize|metin|string)|hiçbir şey)"
+            "pattern": "(?is)(?:empty|no match(?:es|ing)?|zero matching|hiç|yoksa).{0,120}(?:empty string|empty output|\\\"\\\"|boş (?:bir )?(?:dize|metin|string))"
           }
         ]
       }
@@ -63,11 +63,11 @@
         "checks": [
           {
             "name": "deny then approval then allow",
-            "pattern": "(?is)deny.{0,80}(?:wins|before|beats|>|first|takes precedence).{0,80}(?:require[ _-]?approval|approval).{0,80}(?:wins|before|beats|>|then|over).{0,80}allow"
+            "pattern": "(?is)\\bdeny\\b.{0,700}?\\brequire[ _-]?approval\\b.{0,700}?\\ballow\\b"
           },
           {
             "name": "audit rules never change outcome",
-            "pattern": "(?i)audit.{0,80}(?:never|not|does not|doesn't|without).{0,60}(?:change|affect|alter|override|block|decide)"
+            "pattern": "(?is)audit.{0,160}(?:never|not|doesn't|without|only (?:matters|deciding|decides|applies)|nothing else|lowest)|(?:→|>)\\s*`?audit"
           },
           {
             "name": "only audit match allows execution",

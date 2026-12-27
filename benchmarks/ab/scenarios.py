@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Longer-session scenarios that the single-prompt A/B tasks cannot show.
 
-log       One session runs four crates' test suites, then answers two questions.
+log       One session runs the workspace test suite, then answers two questions.
           A compiler warning is planted, so hiding it would fail the grade.
 continue  Work is done in a session that has read a lot of code. The follow-up
           then runs three ways: `resume` (same big conversation), `fresh`
           (new session, no Kern) and `kern` (new session with Kern's handoff).
           Only the follow-up is compared.
+recall    Like `continue`, but the follow-up depends on a rule that was only said
+          in the first session, so the repository alone cannot answer it.
 
 Uses real model calls. Every run is graded by code, never by a model.
 """
@@ -27,10 +29,10 @@ sys.path.insert(0, str(Path(__file__).parent))
 import run_ab  # noqa: E402
 
 LOG_PROMPT = (
-    "Run the test suites of the crates kern-core, kern-storage, kern-policy and "
-    "kern-context, one `cargo test -p <crate>` command per crate, without piping or "
-    "filtering the output. Then report for each crate how many unit tests passed, and "
-    "quote every compiler warning you saw, with file and variable name."
+    "Run the whole test suite with a single `cargo test --workspace`, without piping or "
+    "filtering the output. Then report how many unit tests passed in kern-core, "
+    "kern-storage, kern-policy and kern-context, and quote every compiler warning you saw, "
+    "with file and variable name."
 )
 LOG_FOLLOWUPS = [
     "Which file defines the function that decides whether a command matches a protected path pattern? Answer with the path.",
@@ -45,6 +47,15 @@ READ_PROMPT = (
 CONTINUE_PROMPT = (
     "Now add a unit test named lock_ttl_default_is_pinned that pins the default we just "
     "changed, in the same file. Do not run cargo."
+)
+
+RECALL_RULE = (
+    " For later: every new constant in this project must have a name starting with KRN_ and a "
+    "doc comment that begins with the word Default."
+)
+RECALL_PROMPT = (
+    "Now move the default we just changed into a constant in the same file, following the "
+    "rule I gave you, and use it there. Do not run cargo."
 )
 
 
@@ -147,11 +158,31 @@ def run_continue(args, root, arm):
     return [second], checks | {"_first_peak_context": first["peak_context"]}
 
 
+def run_recall(args, root, arm):
+    clone, env = prepare(args, root, arm == "kern")
+    first = claude(args, clone, env, READ_PROMPT + RECALL_RULE)
+    second = claude(args, clone, env, RECALL_PROMPT, first["session"] if arm == "resume" else None)
+    config = (clone / "crates/kern-core/src/config.rs").read_text(encoding="utf-8")
+    build = subprocess.run(
+        ["cargo", "check", "-p", "kern-core"], cwd=clone, env=env, capture_output=True, text=True)
+    name = re.search(r"const (KRN_\w+): \w+ = 2_?400;", config)
+    checks = {
+        "name_follows_rule": bool(name),
+        "doc_follows_rule": bool(re.search(r"/// Default\b.*\n(\s*///.*\n)*\s*(pub(\(crate\))? )?const KRN_", config)),
+        "constant_is_used": bool(name) and config.count(name.group(1)) >= 2,
+        "compiles": build.returncode == 0,
+    }
+    return [second], checks | {"_first_peak_context": first["peak_context"]}
+
+
+RUNNERS = {"log": run_log, "continue": run_continue, "recall": run_recall}
+
+
 def one(args, scenario, arm, rep):
     root = Path(tempfile.mkdtemp(prefix=f"kern-{scenario}-"))
     record = {"scenario": scenario, "arm": arm, "rep": rep, "id": uuid.uuid4().hex[:8]}
     try:
-        steps, checks = (run_log if scenario == "log" else run_continue)(args, root, arm)
+        steps, checks = RUNNERS[scenario](args, root, arm)
         record["first_peak_context"] = checks.pop("_first_peak_context", None)
         record |= {
             "checks": checks, "passed": all(checks.values()),
@@ -184,7 +215,7 @@ def main():
     parser.add_argument("--model", required=True)
     parser.add_argument("--effort", default="low")
     parser.add_argument("--target", required=True, help="shared prebuilt cargo target dir")
-    parser.add_argument("--scenario", choices=["log", "continue"], required=True)
+    parser.add_argument("--scenario", choices=list(RUNNERS), required=True)
     parser.add_argument("--reps", type=int, default=3)
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--timeout", type=int, default=600)
