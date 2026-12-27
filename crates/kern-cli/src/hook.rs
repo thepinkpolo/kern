@@ -4,6 +4,7 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
@@ -161,12 +162,14 @@ pub fn run_hook(adapter: &str, dir: Option<&Path>) -> Result<i32> {
         EventKind::UserPromptSubmit { .. } | EventKind::Stop { .. }
     );
     if force_refresh || throttled_refresh {
-        if let Err(err) = kern_project::auto_refresh_project(
+        if let Err(err) = kern_project::auto_refresh_within(
             &project,
             &config,
             &mut store,
             &redactor,
             force_refresh,
+            // Unfinished work is kept and continues at the next event.
+            Duration::from_millis(if force_refresh { 3000 } else { 1000 }),
         ) {
             eprintln!("kern hook: automatic refresh failed: {err}");
         }
