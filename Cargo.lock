@@ -468,6 +468,7 @@ dependencies = [
  "kern-protocol",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
 ]
 
