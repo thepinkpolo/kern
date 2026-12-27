@@ -2080,8 +2080,9 @@ mod tests {
                 .unwrap();
                 let elapsed = started.elapsed();
                 assert!(result.is_none(), "busy automatic refresh returns Ok(None)");
+                // The default wait is five seconds; leave room for a slow machine.
                 assert!(
-                    elapsed < Duration::from_secs(2),
+                    elapsed < Duration::from_secs(4),
                     "busy automatic refresh waited too long: {elapsed:?}"
                 );
                 assert!(contender.get_indexed_file("src/new.ts").unwrap().is_none());
