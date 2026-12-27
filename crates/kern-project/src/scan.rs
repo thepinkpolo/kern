@@ -269,7 +269,8 @@ fn scan_project_inner(
             }
             // Never read through symlinks/reparse points unless explicitly
             // enabled, and even then only when they resolve inside the project.
-            if entry.file_type().is_symlink() {
+            // While links are followed, `file_type` describes the target.
+            if entry.path_is_symlink() {
                 if !follow_links {
                     return false;
                 }
