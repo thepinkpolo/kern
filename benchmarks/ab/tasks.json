@@ -1,0 +1,190 @@
+{
+  "schema_version": 1,
+  "base_commit": "3f469ebd2870db5fd5ede4b35eaa410462da3295",
+  "tasks": [
+    {
+      "id": "understand-hook-normalization",
+      "category": "understanding",
+      "prompt": "In this repository, incoming Claude Code hook payloads are converted into the internal event envelope. What is the name of the function that performs this normalization, and which file defines it? Give the function name and the repository-relative path to the file.",
+      "grade": {
+        "type": "answer_regex_all",
+        "checks": [
+          {
+            "name": "function normalize_event",
+            "pattern": "\\bnormalize_event\\b"
+          },
+          {
+            "name": "file path",
+            "pattern": "kern-adapter-claude-code[/\\\\]+src[/\\\\]+lib\\.rs"
+          }
+        ]
+      }
+    },
+    {
+      "id": "understand-lock-ttl",
+      "category": "understanding",
+      "prompt": "What is the default time-to-live (in seconds) for a cooperative lock in this repository, and where is that default defined? Name the config struct, the field, and the repository-relative file path.",
+      "grade": {
+        "type": "answer_regex_all",
+        "checks": [
+          {
+            "name": "default 1800 seconds",
+            "pattern": "\\b1800\\b"
+          },
+          {
+            "name": "CoordinationSection",
+            "pattern": "\\bCoordinationSection\\b"
+          },
+          {
+            "name": "lock_ttl_seconds field",
+            "pattern": "\\block_ttl_seconds\\b"
+          },
+          {
+            "name": "config.rs path",
+            "pattern": "kern-core[/\\\\]+src[/\\\\]+config\\.rs"
+          }
+        ]
+      }
+    },
+    {
+      "id": "understand-newer-schema",
+      "category": "understanding",
+      "prompt": "A local database was written by a newer version of the tool than the binary running now, so its stored schema version is higher than supported. What does the storage layer do in that situation, and what is the key wording of the message the caller receives?",
+      "grade": {
+        "type": "answer_regex_all",
+        "checks": [
+          {
+            "name": "newer schema",
+            "pattern": "(?i)newer"
+          },
+          {
+            "name": "schema version",
+            "pattern": "(?i)schema"
+          },
+          {
+            "name": "upgrade instruction",
+            "pattern": "(?i)upgrade"
+          },
+          {
+            "name": "rejected with error",
+            "pattern": "(?i)error|refus|fail|reject"
+          }
+        ]
+      }
+    },
+    {
+      "id": "understand-critical-rules-budget",
+      "category": "understanding",
+      "prompt": "In the budgeted context pack, what happens to critical rules when they alone exceed the token budget, and where are they placed in the rendered output? Mention the exact section heading used for them.",
+      "grade": {
+        "type": "answer_regex_all",
+        "checks": [
+          {
+            "name": "exact section heading",
+            "pattern": "(?i)critical rules \\(never omitted\\)"
+          },
+          {
+            "name": "always included in full",
+            "pattern": "(?i)always (included|include|kept|keep)|in full|never (dropped|omitted|excluded)"
+          },
+          {
+            "name": "mentions budget overflow",
+            "pattern": "(?i)exceed|over budget|overflow|budget"
+          }
+        ]
+      }
+    },
+    {
+      "id": "understand-restore-hash-mismatch",
+      "category": "understanding",
+      "prompt": "During a checkpoint restore, suppose a file's current content hash no longer matches what the restore preview recorded. What does the restore do, and what must the developer do next?",
+      "grade": {
+        "type": "answer_regex_all",
+        "checks": [
+          {
+            "name": "stale/conflict/mismatch",
+            "pattern": "(?i)stale|conflict|mismatch"
+          },
+          {
+            "name": "restore is refused",
+            "pattern": "(?i)refus|abort|reject|fail|error"
+          },
+          {
+            "name": "mentions preview",
+            "pattern": "(?i)preview"
+          },
+          {
+            "name": "rerun preview",
+            "pattern": "(?i)re-?run|run (the )?preview again|preview again|regenerate"
+          }
+        ]
+      }
+    },
+    {
+      "id": "change-npm-token-redaction",
+      "category": "change",
+      "prompt": "The secret redactor should also cover npm access tokens. An npm access token starts with `npm_` followed by exactly 36 ASCII letters or digits and must be a standalone token (not embedded in a longer alphanumeric run). Redact it using the same `[REDACTED:<kind>]` convention under the kind `npm_token`, keep repeated redaction idempotent, and make sure findings report it like other built-in kinds.",
+      "grade": {
+        "type": "command",
+        "hidden_files": [
+          {
+            "src": "hidden/kern_security_ab_hidden.rs",
+            "dst": "crates/kern-security/tests/ab_hidden.rs"
+          }
+        ],
+        "command": [
+          "cargo",
+          "test",
+          "-p",
+          "kern-security",
+          "--test",
+          "ab_hidden"
+        ]
+      }
+    },
+    {
+      "id": "change-windows-tool-action-mapping",
+      "category": "change",
+      "prompt": "Extend hook tool-action mapping so common Windows-oriented tool names are handled like their existing equivalents: `PowerShell`, `pwsh`, and `powershell` should map to a command action using the usual command/cmd fields; `WriteFile` should map to a file-write action; and `DeleteFile` should map to a file-delete action. Targets must be normalized the same way as existing tools, and a recognized mutating tool with missing input must still produce an action with an empty target.",
+      "grade": {
+        "type": "command",
+        "hidden_files": [
+          {
+            "src": "hidden/kern_protocol_ab_hidden.rs",
+            "dst": "crates/kern-protocol/tests/ab_hidden.rs"
+          }
+        ],
+        "command": [
+          "cargo",
+          "test",
+          "-p",
+          "kern-protocol",
+          "--test",
+          "ab_hidden"
+        ]
+      }
+    },
+    {
+      "id": "change-gate-name-case-uniqueness",
+      "category": "change",
+      "prompt": "Project check-gate validation should treat gate names as case-insensitive when enforcing uniqueness (after trimming surrounding whitespace), so a config containing both `fmt` and `FMT` is rejected with a configuration error while genuinely distinct names still pass.",
+      "grade": {
+        "type": "command",
+        "hidden_files": [
+          {
+            "src": "hidden/kern_core_ab_hidden.rs",
+            "dst": "crates/kern-core/tests/ab_hidden.rs"
+          }
+        ],
+        "command": [
+          "cargo",
+          "test",
+          "-p",
+          "kern-core",
+          "--test",
+          "ab_hidden"
+        ]
+      }
+    }
+  ]
+}
