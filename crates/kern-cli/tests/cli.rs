@@ -680,7 +680,7 @@ fn claude_code_hook_enforces_policy_and_reports_context() {
     let fail_input_2 = r#"{"hook_event_name":"PostToolUseFailure","session_id":"ext-hook","cwd":".","tool_name":"Bash","tool_input":{"command":"cargo test"},"error":"test failed at line 44"}"#;
     let second = env.run_with_stdin(&["hook", "claude-code"], Some(fail_input_2));
     let response: Value = serde_json::from_slice(&second.stdout).unwrap();
-    assert!(response["systemMessage"]
+    assert!(response["hookSpecificOutput"]["additionalContext"]
         .as_str()
         .unwrap()
         .contains("2 times"));
@@ -1641,11 +1641,8 @@ fn hook_runner_is_fail_open_and_refreshes_automatically_on_session_start() {
     let start_input = r#"{"hook_event_name":"SessionStart","session_id":"ext-auto","cwd":".","source":"startup"}"#;
     let output = env.run_with_stdin(&["hook", "claude-code"], Some(start_input));
     assert!(output.status.success());
-    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let context = response["hookSpecificOutput"]["additionalContext"]
-        .as_str()
-        .unwrap();
-    assert!(context.starts_with("<kern-context"));
+    // Derived facts alone are not worth the agent's context.
+    assert!(output.stdout.is_empty());
     let after = env.json(&["--json", "status"]);
     assert!(
         after["indexed_files"].as_u64().unwrap() > before_files,

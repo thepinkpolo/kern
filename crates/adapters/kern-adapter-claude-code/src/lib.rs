@@ -42,7 +42,12 @@ pub const SUPPORTED_HOOK_EVENTS: &[&str] = &[
 ];
 
 /// Hook events whose output accepts `hookSpecificOutput.additionalContext`.
-const CONTEXT_EVENTS: &[&str] = &["SessionStart", "UserPromptSubmit", "PostToolUse"];
+const CONTEXT_EVENTS: &[&str] = &[
+    "SessionStart",
+    "UserPromptSubmit",
+    "PostToolUse",
+    "PostToolUseFailure",
+];
 
 /// Manifest for the Claude Code adapter, sourced from [`builtin_adapters`].
 pub fn manifest() -> AdapterManifest {
@@ -233,12 +238,10 @@ pub fn additional_context_output(hook_event_name: &str, context: &str) -> Value 
     }
 }
 
-/// Render context for a `PostToolUseFailure` hook.
-///
-/// Failure feedback is delivered through `systemMessage` rather than relying
-/// on `additionalContext`, which is only documented for the non-failure events.
+/// Render context for a `PostToolUseFailure` hook. `additionalContext` reaches
+/// the model; `systemMessage` would only be shown to the user.
 pub fn post_tool_failure_output(context: &str) -> Value {
-    json!({ "systemMessage": context })
+    additional_context_output("PostToolUseFailure", context)
 }
 
 /// Build the Claude Code `settings.json` fragment that registers Kern hooks.
@@ -779,7 +782,7 @@ mod tests {
                 "event {event}"
             );
         }
-        for event in ["PreToolUse", "PostToolUseFailure", "Stop", "Notification"] {
+        for event in ["PreToolUse", "Stop", "Notification"] {
             assert_eq!(
                 additional_context_output(event, "remember the rules"),
                 json!({ "systemMessage": "remember the rules" }),
@@ -788,7 +791,10 @@ mod tests {
         }
         assert_eq!(
             post_tool_failure_output("tests failed"),
-            json!({ "systemMessage": "tests failed" })
+            json!({ "hookSpecificOutput": {
+                "hookEventName": "PostToolUseFailure",
+                "additionalContext": "tests failed",
+            } })
         );
         assert_eq!(
             additional_context_output("PostToolUseFailure", "tests failed"),

@@ -1,19 +1,23 @@
 //! Hook runner: normalizes harness hook input, evaluates policy, records
 //! observable events and emits harness-specific JSON responses.
 
+use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
 
 use serde_json::{json, Value};
 
+use kern_adapter_claude_code::transcript::{build_handoff, TranscriptState};
 use kern_adapter_claude_code::{
     additional_context_output, normalize_event, post_tool_failure_output, pre_tool_use_output,
     PreToolDecision,
 };
-use kern_context::{build_context, ContextRequest};
+use kern_context::brief::{prompt_brief, session_brief};
+use kern_context::condense::condense_output;
 use kern_core::config::load_project_config;
-use kern_core::models::{AuditOutcome, NewSession, SessionStatus};
+use kern_core::models::{AuditOutcome, NewKnowledge, NewSession, NewUsage, SessionStatus};
 use kern_core::paths::{KernPaths, ProjectPaths};
+use kern_core::provenance::{KnowledgeKind, Provenance};
 use kern_core::Result;
 use kern_policy::{Action, Effect, PolicyEngine};
 use kern_protocol::event::{tool_action, EventKind};
@@ -95,6 +99,13 @@ pub fn run_hook(adapter: &str, dir: Option<&Path>) -> Result<i32> {
             return Ok(0);
         }
     };
+    if !project.db.is_file() && matches!(envelope.event, EventKind::SessionStart { .. }) {
+        // A fresh clone carries `.kern/config.toml` but no private state.
+        let options = kern_project::InitOptions::default();
+        if let Err(err) = kern_project::adopt_project(&project, &kerns, &global, &options) {
+            eprintln!("kern hook: cannot set up this clone: {err}");
+        }
+    }
     if !project.db.is_file() {
         eprintln!(
             "kern hook: project database is missing at {}; passing through",
@@ -147,6 +158,7 @@ pub fn run_hook(adapter: &str, dir: Option<&Path>) -> Result<i32> {
         &redactor,
         &session.id,
         &envelope.event,
+        &input,
     ) {
         Ok(response) => response,
         Err(err) => {
@@ -217,40 +229,46 @@ fn handle_event(
     redactor: &Redactor,
     session_id: &str,
     event: &EventKind,
+    raw: &Value,
 ) -> Result<Option<Value>> {
     match event {
-        EventKind::SessionStart { .. } => {
-            let request = ContextRequest {
-                query: String::new(),
-                max_tokens: None,
-                session_id: Some(session_id.to_string()),
-                record_usage: true,
+        EventKind::SessionStart { source, .. } => {
+            let source = source.as_deref().unwrap_or("startup");
+            if matches!(source, "resume" | "fork") {
+                // The earlier injection is still part of the conversation.
+                return Ok(None);
+            }
+            store.clear_injected(session_id)?;
+            let handoff = previous_handoff(store, project, redactor, session_id, source)?;
+            let Some(brief) = session_brief(store, handoff.as_deref())? else {
+                return Ok(None);
             };
-            let pack = build_context(store, config, &request)?;
-            util::audit(
-                store,
-                Some(session_id),
-                "hook.session_start",
-                Some(session_id),
-                AuditOutcome::Info,
-                json!({ "context_bytes": pack.text.len(), "critical": pack.critical_count }),
-                None,
-            )?;
-            Ok(Some(additional_context_output("SessionStart", &pack.text)))
+            store.mark_injected(session_id, &brief.keys)?;
+            record_injection(store, session_id, "hook.session_brief", &brief.text)?;
+            Ok(Some(additional_context_output("SessionStart", &brief.text)))
         }
         EventKind::UserPromptSubmit { prompt } => {
-            let query: String = prompt.chars().take(500).collect();
-            let request = ContextRequest {
-                query,
-                max_tokens: None,
-                session_id: Some(session_id.to_string()),
-                record_usage: true,
-            };
-            let pack = build_context(store, config, &request)?;
-            Ok(Some(additional_context_output(
-                "UserPromptSubmit",
-                &pack.text,
-            )))
+            let mut notices = Vec::new();
+            if let Some(title) = record_explicit_knowledge(store, redactor, session_id, prompt)? {
+                notices.push(format!("Kern saved for future sessions: {title}"));
+            }
+            notices.extend(context_size_notice(store, session_id)?);
+            let hints: Vec<String> = Vec::new();
+            let already = store.injected_keys(session_id)?;
+            let brief = prompt_brief(store, prompt, &hints, &already)?;
+            let mut response = json!({});
+            if let Some(brief) = brief {
+                store.mark_injected(session_id, &brief.keys)?;
+                record_injection(store, session_id, "hook.prompt_brief", &brief.text)?;
+                response = additional_context_output("UserPromptSubmit", &brief.text);
+            }
+            if !notices.is_empty() {
+                response["systemMessage"] = json!(notices.join("\n"));
+            }
+            Ok(response
+                .as_object()
+                .is_some_and(|object| !object.is_empty())
+                .then_some(response))
         }
         EventKind::PreToolUse {
             tool,
@@ -320,7 +338,7 @@ fn handle_event(
             ..
         } => {
             if !*failed {
-                return Ok(None);
+                return condense_response(store, project, redactor, session_id, input, output);
             }
             let raw_command = tool_action(tool, input)
                 .filter(|action| action.kind == kern_core::action::ActionKind::Command)
@@ -357,7 +375,7 @@ fn handle_event(
             )?;
             if outcome.repeated {
                 Ok(Some(post_tool_failure_output(&format!(
-                    "Kern: this failure has occurred {} times before (signature {}). Consider changing approach instead of repeating it.",
+                    "Kern: this failure has now occurred {} times (signature {}). Consider changing approach instead of repeating it.",
                     outcome.record.count, outcome.record.signature
                 ))))
             } else {
@@ -377,6 +395,7 @@ fn handle_event(
             Ok(None)
         }
         EventKind::Stop { reason } => {
+            update_transcript_state(store, session_id, raw)?;
             util::audit(
                 store,
                 Some(session_id),
@@ -389,6 +408,9 @@ fn handle_event(
             Ok(None)
         }
         EventKind::SessionEnd { reason } => {
+            if let Err(err) = update_transcript_state(store, session_id, raw) {
+                eprintln!("kern hook: cannot read transcript: {err}");
+            }
             store.end_session(session_id)?;
             util::audit(
                 store,
@@ -420,5 +442,246 @@ fn handle_event(
         EventKind::Notification { .. }
         | EventKind::TaskUpdate { .. }
         | EventKind::FileChanged { .. } => Ok(None),
+    }
+}
+
+/// Conversation size at which the developer is told what it costs, and the
+/// growth after which they are told again.
+const CONTEXT_NOTICE_TOKENS: u64 = 150_000;
+/// Saved full logs kept under `.kern/state/outputs/`.
+const MAX_SAVED_OUTPUTS: usize = 50;
+/// A new session only picks up where a recent one ended.
+const HANDOFF_MAX_AGE_SECONDS: i64 = 3 * 24 * 3600;
+
+fn record_injection(store: &Store, session_id: &str, operation: &str, text: &str) -> Result<()> {
+    let bytes = i64::try_from(text.len()).unwrap_or(i64::MAX);
+    store.record_usage(&NewUsage {
+        session_id: Some(session_id.to_string()),
+        operation: operation.to_string(),
+        measured_tokens: None,
+        estimated_tokens_saved: None,
+        bytes_returned: bytes,
+        overhead_bytes: bytes,
+        details: json!({}),
+    })?;
+    Ok(())
+}
+
+fn load_transcript_state(store: &Store, session_id: &str) -> Result<TranscriptState> {
+    Ok(store
+        .get_session_state(session_id)?
+        .and_then(|state| serde_json::from_value(state["transcript"].clone()).ok())
+        .unwrap_or_default())
+}
+
+fn update_transcript_state(store: &Store, session_id: &str, raw: &Value) -> Result<()> {
+    let Some(path) = raw.get("transcript_path").and_then(Value::as_str) else {
+        return Ok(());
+    };
+    let path = Path::new(path);
+    if !path.is_file() {
+        return Ok(());
+    }
+    let mut state = store
+        .get_session_state(session_id)?
+        .unwrap_or_else(|| json!({}));
+    let mut transcript: TranscriptState =
+        serde_json::from_value(state["transcript"].clone()).unwrap_or_default();
+    transcript.update_from_file(path)?;
+    state["transcript"] = serde_json::to_value(&transcript)?;
+    store.set_session_state(session_id, &state)
+}
+
+/// Facts about the most recently ended session. After `/clear` the same person
+/// is continuing, so the summary may be longer.
+fn previous_handoff(
+    store: &Store,
+    project: &ProjectPaths,
+    redactor: &Redactor,
+    session_id: &str,
+    source: &str,
+) -> Result<Option<String>> {
+    let max_chars = match source {
+        "clear" => 1_500,
+        "startup" => 800,
+        _ => return Ok(None),
+    };
+    let oldest = kern_core::ids::timestamp_after_seconds(-HANDOFF_MAX_AGE_SECONDS);
+    for (id, state, updated_at) in store.recent_session_states(10)? {
+        // `/clear` may keep the session id; any other start of the same session
+        // has nothing older than itself to learn from.
+        let cleared_self = id == session_id && source == "clear";
+        if (id == session_id && !cleared_self) || updated_at < oldest {
+            continue;
+        }
+        // A session that is still active belongs to someone working in parallel.
+        let ended = store
+            .get_session(&id)?
+            .is_some_and(|session| session.status != SessionStatus::Active);
+        if !ended && !cleared_self {
+            continue;
+        }
+        let transcript: TranscriptState =
+            serde_json::from_value(state["transcript"].clone()).unwrap_or_default();
+        if let Some(text) = build_handoff(&transcript, &project.root, max_chars) {
+            return Ok(Some(redactor.redact(&text).text));
+        }
+    }
+    Ok(None)
+}
+
+/// Tell the developer (not the model) when the conversation became expensive.
+fn context_size_notice(store: &Store, session_id: &str) -> Result<Option<String>> {
+    let tokens = load_transcript_state(store, session_id)?.context_tokens;
+    let Some(mut state) = store.get_session_state(session_id)? else {
+        return Ok(None);
+    };
+    let noticed = state["noticed_context_tokens"].as_u64().unwrap_or(0);
+    if tokens < CONTEXT_NOTICE_TOKENS {
+        if noticed > 0 {
+            state["noticed_context_tokens"] = json!(0);
+            store.set_session_state(session_id, &state)?;
+        }
+        return Ok(None);
+    }
+    if tokens < noticed + CONTEXT_NOTICE_TOKENS {
+        return Ok(None);
+    }
+    state["noticed_context_tokens"] = json!(tokens);
+    store.set_session_state(session_id, &state)?;
+    Ok(Some(format!(
+        "Kern: this conversation carries about {}k tokens, re-read on every step. If the next task is unrelated, run /clear first; Kern will pass a short summary on.",
+        tokens / 1000
+    )))
+}
+
+/// Save a prompt that starts with an explicit marker such as `Decision:` or
+/// `Kural:`. Nothing is ever guessed from ordinary prompts.
+fn record_explicit_knowledge(
+    store: &Store,
+    redactor: &Redactor,
+    session_id: &str,
+    prompt: &str,
+) -> Result<Option<String>> {
+    let first = prompt.trim_start().split("\n\n").next().unwrap_or_default();
+    let Some((marker, body)) = first.split_once(':') else {
+        return Ok(None);
+    };
+    let (kind, critical) = match marker.trim().to_lowercase().as_str() {
+        "decision" | "karar" => (KnowledgeKind::Decision, false),
+        "rule" | "kural" => (KnowledgeKind::Constraint, true),
+        "remember" | "hatırla" | "convention" => (KnowledgeKind::Convention, false),
+        _ => return Ok(None),
+    };
+    let body = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    let content = redactor.redact(&util::truncate(&body, 600)).text;
+    if content.chars().count() < 8 {
+        return Ok(None);
+    }
+    let title = util::truncate(&content, 80);
+    let known = store
+        .list_knowledge(&kern_storage::KnowledgeFilter::default())?
+        .iter()
+        .any(|entry| entry.content == content);
+    if known {
+        return Ok(None);
+    }
+    let mut input = NewKnowledge::verified(kind, title.clone(), content, "user prompt");
+    input.provenance = Provenance::UserConfirmed;
+    input.critical = critical;
+    input.owner = Some("user".to_string());
+    let entry = store.insert_knowledge(&input)?;
+    // The model has just read it in the prompt itself.
+    store.mark_injected(session_id, std::slice::from_ref(&entry.id))?;
+    util::audit(
+        store,
+        Some(session_id),
+        "knowledge.add",
+        Some(&entry.id),
+        AuditOutcome::Info,
+        json!({ "kind": entry.kind.as_str(), "critical": critical, "source": "prompt" }),
+        None,
+    )?;
+    Ok(Some(title))
+}
+
+/// Shorten a long successful build log and keep the full text on disk.
+fn condense_response(
+    store: &Store,
+    project: &ProjectPaths,
+    redactor: &Redactor,
+    session_id: &str,
+    input: &Value,
+    output: &Option<Value>,
+) -> Result<Option<Value>> {
+    let (Some(command), Some(Value::Object(response))) = (input["command"].as_str(), output) else {
+        return Ok(None);
+    };
+    // Only the plain documented shape; images, background tasks and outputs the
+    // harness already moved to a file are left alone.
+    let plain = response.keys().all(|key| {
+        matches!(
+            key.as_str(),
+            "stdout" | "stderr" | "interrupted" | "isImage" | "noOutputExpected" | "bashEditDiff"
+        )
+    });
+    let flagged = ["interrupted", "isImage"]
+        .iter()
+        .any(|key| response.get(*key).and_then(Value::as_bool) == Some(true));
+    let Some(stdout) = response.get("stdout").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    if !plain || flagged {
+        return Ok(None);
+    }
+    let dir = project.state_dir.join("outputs");
+    let path = dir.join(format!(
+        "{}-{}.log",
+        util::backup_stamp(),
+        util::unique_suffix()
+    ));
+    let reference = path.to_string_lossy().replace('\\', "/");
+    let Some(condensed) = condense_output(command, stdout, &reference) else {
+        return Ok(None);
+    };
+    // Without the full log on disk nothing may be hidden from the agent.
+    fs::create_dir_all(&dir)?;
+    fs::write(&path, redactor.redact(stdout).text)?;
+    prune_outputs(&dir);
+    let saved = stdout.len().saturating_sub(condensed.text.len()) / 4;
+    store.record_usage(&NewUsage {
+        session_id: Some(session_id.to_string()),
+        operation: "output.condense".to_string(),
+        measured_tokens: None,
+        estimated_tokens_saved: Some(i64::try_from(saved).unwrap_or(i64::MAX)),
+        bytes_returned: i64::try_from(condensed.text.len()).unwrap_or(i64::MAX),
+        overhead_bytes: 0,
+        details: json!({
+            "original_bytes": condensed.original_bytes,
+            "omitted_lines": condensed.omitted_lines,
+        }),
+    })?;
+    let mut updated = response.clone();
+    updated.insert("stdout".to_string(), json!(condensed.text));
+    Ok(Some(json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "updatedToolOutput": updated,
+        }
+    })))
+}
+
+fn prune_outputs(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<_> = entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "log"))
+        .collect();
+    files.sort();
+    let excess = files.len().saturating_sub(MAX_SAVED_OUTPUTS);
+    for path in &files[..excess] {
+        let _ = fs::remove_file(path);
     }
 }

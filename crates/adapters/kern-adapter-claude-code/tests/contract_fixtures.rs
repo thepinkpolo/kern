@@ -158,7 +158,10 @@ fn output_builders_match_documented_hook_response_shapes() {
     assert_eq!(fallback, json!({ "systemMessage": "context-data" }));
     assert_eq!(
         post_tool_failure_output("retry hint"),
-        json!({ "systemMessage": "retry hint" })
+        json!({ "hookSpecificOutput": {
+            "hookEventName": "PostToolUseFailure",
+            "additionalContext": "retry hint",
+        } })
     );
 }
 
