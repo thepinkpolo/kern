@@ -2325,6 +2325,17 @@ mod tests {
         // The synthetic PATH has no kern executable, so doctor warns about
         // hook command resolution without failing the project.
         assert!(find(&report, "kern_binary_not_on_path").is_some());
+
+        // The current, narrower PreToolUse matcher also counts as enforcement.
+        fs::write(
+            project.root.join(".claude/settings.json"),
+            r#"{"hooks":{"PreToolUse":[{"matcher":"Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit","hooks":[{"type":"command","command":"kern hook claude-code"}]}]}}"#,
+        )
+        .unwrap();
+        let report = run_doctor_with_env(Some(&project), &kerns, &env_with_path(None, tmp.path()));
+        assert!(find(&report, "policy_hook_detected").is_some());
+        assert!(!find(&report, "policy_advisory").is_some());
+        assert!(report.project.as_ref().unwrap().kern_hook_configured);
     }
 
     #[test]

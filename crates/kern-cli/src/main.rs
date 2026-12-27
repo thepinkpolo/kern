@@ -3,10 +3,11 @@
 mod args;
 mod check;
 mod hook;
+mod integrate;
 mod util;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use clap::Parser;
 use serde_json::{json, Value};
@@ -68,7 +69,7 @@ fn run(cli: Cli) -> Result<i32> {
         Command::Checkpoint { command } => cmd_checkpoint(json, dir.as_deref(), command),
         Command::Restore(args) => cmd_restore(json, dir.as_deref(), args),
         Command::Plugins { command } => cmd_plugins(json, dir.as_deref(), command),
-        Command::Integrate(args) => cmd_integrate(json, dir.as_deref(), args),
+        Command::Integrate(args) => integrate::cmd_integrate(json, dir.as_deref(), args),
         Command::Mcp(args) => {
             let project = util::discover_project(dir.as_deref())?;
             let config = load_project_config(&project)?;
@@ -93,7 +94,6 @@ fn cmd_init(json: bool, dir: Option<&Path>, args: InitArgs) -> Result<i32> {
     };
     let project = ProjectPaths::new(target);
     let kerns = util::kerns()?;
-    kerns.ensure_home()?;
     // Do not create machine-level config as a side effect of init; defaults
     // apply when no file exists and init only creates `.kern/` + registry.
     let global = util::load_global(&kerns)?;
@@ -106,12 +106,23 @@ fn cmd_init(json: bool, dir: Option<&Path>, args: InitArgs) -> Result<i32> {
     if json {
         util::print_json(&report)?;
     } else {
-        println!(
-            "Initialized Kern project \"{}\" ({})",
-            report.name, report.project_id
-        );
+        if report.adopted {
+            println!(
+                "Adopted existing Kern project \"{}\" ({})",
+                report.name, report.project_id
+            );
+            println!(
+                "  Config:    {} (preserved unchanged)",
+                report.config_path.display()
+            );
+        } else {
+            println!(
+                "Initialized Kern project \"{}\" ({})",
+                report.name, report.project_id
+            );
+            println!("  Config:    {}", report.config_path.display());
+        }
         println!("  Root:      {}", report.root.display());
-        println!("  Config:    {}", report.config_path.display());
         println!("  Database:  {}", report.db_path.display());
         println!(
             "  Files:     {} indexed, {} skipped",
@@ -394,9 +405,31 @@ fn cmd_uninstall(json: bool, dir: Option<&Path>, args: UninstallArgs) -> Result<
 
     let kern_dir_exists = project.kern_dir.exists();
     let home_exists = kerns.home.exists();
+    let backups_dir = project.kern_dir.join("backups");
+    let backups_present = directory_has_files(&backups_dir);
 
     if !args.yes {
+        let integration_preview = if args.keep_integration {
+            None
+        } else {
+            Some(integrate::preview_integration_removal(&project)?)
+        };
+        let planned_backups_to = if backups_present {
+            Some(backup_destination(&project, &kerns))
+        } else {
+            None
+        };
         if json {
+            let integration_json = integration_preview
+                .as_ref()
+                .map(|preview| {
+                    json!({
+                        "changed": preview.changed,
+                        "actions": preview.actions,
+                        "deleted_files": preview.deleted_files,
+                    })
+                })
+                .unwrap_or(Value::Null);
             util::print_json(&json!({
                 "applied": false,
                 "project_root": project.root.to_string_lossy(),
@@ -405,12 +438,35 @@ fn cmd_uninstall(json: bool, dir: Option<&Path>, args: UninstallArgs) -> Result<
                 "registry": registry_path.to_string_lossy(),
                 "registry_entry_present": in_registry,
                 "purge_home": args.purge_home,
+                "keep_integration": args.keep_integration,
+                "integration_removal": integration_json,
+                "backups_move_to": planned_backups_to
+                    .as_ref()
+                    .map(|path| path.to_string_lossy().to_string()),
                 "home_dir": kerns.home.to_string_lossy(),
                 "home_exists": home_exists,
                 "note": "Nothing was removed. Re-run with --yes to apply."
             }))?;
         } else {
             println!("Uninstall preview (nothing has been removed):");
+            if args.keep_integration {
+                println!("  keep Kern hooks and MCP entry in harness configs (--keep-integration)");
+            } else if let Some(preview) = &integration_preview {
+                if preview.actions.is_empty() {
+                    println!("  no Kern hook or MCP integration entries to remove");
+                } else {
+                    for action in &preview.actions {
+                        println!("  remove integration: {action}");
+                    }
+                }
+            }
+            if let Some(destination) = &planned_backups_to {
+                println!(
+                    "  move backups {} to {}",
+                    backups_dir.display(),
+                    destination.display()
+                );
+            }
             println!(
                 "  {} {}{}",
                 if kern_dir_exists { "remove" } else { "absent" },
@@ -450,7 +506,21 @@ fn cmd_uninstall(json: bool, dir: Option<&Path>, args: UninstallArgs) -> Result<
         return Ok(0);
     }
 
-    // Apply.
+    // Apply. Remove harness integration first: if the config cannot be
+    // cleaned up safely, abort before deleting any project data.
+    let integration_report = if args.keep_integration {
+        None
+    } else {
+        Some(integrate::remove_integration(&project, "uninstall")?)
+    };
+
+    let mut backups_moved_to: Option<String> = None;
+    if directory_has_files(&backups_dir) {
+        let destination = backup_destination(&project, &kerns);
+        move_directory(&backups_dir, &destination)?;
+        backups_moved_to = Some(destination.to_string_lossy().to_string());
+    }
+
     let mut kern_dir_removed = false;
     if kern_dir_exists {
         // Safety: only remove the `.kern` directory inside the disposed project root.
@@ -496,8 +566,21 @@ fn cmd_uninstall(json: bool, dir: Option<&Path>, args: UninstallArgs) -> Result<
     }
 
     if json {
+        let integration_json = integration_report
+            .as_ref()
+            .map(|report| {
+                json!({
+                    "changed": report.changed,
+                    "actions": report.actions,
+                    "deleted_files": report.deleted_files,
+                })
+            })
+            .unwrap_or(Value::Null);
         util::print_json(&json!({
             "applied": true,
+            "keep_integration": args.keep_integration,
+            "integration_removal": integration_json,
+            "backups_moved_to": backups_moved_to,
             "removed_kern_dir": kern_dir_removed,
             "kern_dir": project.kern_dir.to_string_lossy(),
             "registry_entry_removed": registry_entry_removed,
@@ -507,6 +590,16 @@ fn cmd_uninstall(json: bool, dir: Option<&Path>, args: UninstallArgs) -> Result<
             "home_preserved": home_preserved,
         }))?;
     } else {
+        if let Some(report) = &integration_report {
+            for action in &report.actions {
+                println!("{action}");
+            }
+        } else if args.keep_integration {
+            println!("Kept Kern hooks and MCP entry in harness configs (--keep-integration).");
+        }
+        if let Some(destination) = &backups_moved_to {
+            println!("Moved backups to {destination}");
+        }
         println!(
             "{} {}",
             if kern_dir_removed {
@@ -545,6 +638,87 @@ fn cmd_uninstall(json: bool, dir: Option<&Path>, args: UninstallArgs) -> Result<
         println!("Application source files were not modified.");
     }
     Ok(0)
+}
+
+fn project_backup_name(project: &ProjectPaths) -> String {
+    let raw = kern_core::config::load_project_config(project)
+        .map(|config| config.effective_name(&project.root))
+        .unwrap_or_else(|_| {
+            project
+                .root
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_else(|| "project".to_string())
+        });
+    let sanitized: String = raw
+        .chars()
+        .map(|ch| match ch {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
+            ch if ch.is_control() => '-',
+            ch => ch,
+        })
+        .collect();
+    let trimmed = sanitized.trim().trim_matches('.');
+    if trimmed.is_empty() {
+        "project".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn backup_destination(project: &ProjectPaths, kerns: &kern_core::paths::KernPaths) -> PathBuf {
+    let name = project_backup_name(project);
+    let stamp = util::backup_stamp();
+    let parent = kerns.home.join("backups");
+    let mut destination = parent.join(format!("{name}-{stamp}"));
+    if destination.exists() {
+        destination = parent.join(format!("{name}-{stamp}-{}", util::unique_suffix()));
+    }
+    destination
+}
+
+fn directory_has_files(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if directory_has_files(&path) {
+                return true;
+            }
+        } else if path.is_file() {
+            return true;
+        }
+    }
+    false
+}
+
+fn move_directory(source: &Path, destination: &Path) -> Result<()> {
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if fs::rename(source, destination).is_ok() {
+        return Ok(());
+    }
+    copy_directory_recursive(source, destination)?;
+    fs::remove_dir_all(source)?;
+    Ok(())
+}
+
+fn copy_directory_recursive(source: &Path, destination: &Path) -> Result<()> {
+    fs::create_dir_all(destination)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let path = entry.path();
+        let target = destination.join(entry.file_name());
+        if path.is_dir() {
+            copy_directory_recursive(&path, &target)?;
+        } else {
+            fs::copy(&path, &target)?;
+        }
+    }
+    Ok(())
 }
 
 /// Inventory machine-level Kern home entries without deleting anything.
@@ -2204,365 +2378,4 @@ fn cmd_plugins(json: bool, dir: Option<&Path>, command: PluginsCommand) -> Resul
         }
     }
     Ok(0)
-}
-
-// ---------------------------------------------------------------------------
-// Integration (Claude Code)
-// ---------------------------------------------------------------------------
-
-fn cmd_integrate(json: bool, dir: Option<&Path>, args: IntegrateArgs) -> Result<i32> {
-    if args.adapter != "claude-code" {
-        return Err(KernError::Unsupported(format!(
-            "integration for `{}` is not implemented; available integrations: claude-code",
-            args.adapter
-        )));
-    }
-    let project = util::discover_project(dir)?;
-    let kern_command = "kern";
-    let hooks_fragment = kern_adapter_claude_code::hook_settings_snippet(kern_command);
-    let mcp_fragment = kern_adapter_claude_code::mcp_config_snippet(kern_command);
-
-    if args.print || !args.yes {
-        if json {
-            util::print_json(&json!({
-                "adapter": "claude-code",
-                "mode": "print",
-                "files": {
-                    ".claude/settings.json": hooks_fragment,
-                    ".mcp.json": mcp_fragment
-                },
-                "note": "Merge these fragments manually, or re-run with --yes to merge them (existing files are backed up under .kern/backups/)."
-            }))?;
-        } else {
-            println!("# Add to .claude/settings.json (merge into existing \"hooks\"):");
-            println!("{}", serde_json::to_string_pretty(&hooks_fragment)?);
-            println!();
-            println!("# Add to .mcp.json (merge into existing \"mcpServers\"):");
-            println!("{}", serde_json::to_string_pretty(&mcp_fragment)?);
-            println!();
-            println!("Re-run with --yes to write these files (existing files are backed up under .kern/backups/).");
-        }
-        return Ok(0);
-    }
-
-    let backup_dir = project.kern_dir.join("backups").join(format!(
-        "integrate-{}-{}",
-        util::backup_stamp(),
-        util::unique_suffix()
-    ));
-    let mut actions: Vec<String> = Vec::new();
-    let mut conflicts: Vec<String> = Vec::new();
-    let mut backups: Vec<String> = Vec::new();
-
-    // Validate both existing files before writing anything so a malformed
-    // or wrong-shaped second file cannot leave a partially merged config.
-    let mcp_path = project.root.join(".mcp.json");
-    let hooks_path = project.root.join(".claude/settings.json");
-    let (mut mcp_json, mcp_original) = read_json_object_with_original(&mcp_path)?;
-    let (mut hooks_json, _hooks_original) = read_json_object_with_original(&hooks_path)?;
-    if mcp_json
-        .get("mcpServers")
-        .is_some_and(|value| !value.is_object())
-    {
-        return Err(KernError::Config(
-            "refusing to modify .mcp.json: `mcpServers` exists but is not a JSON object".into(),
-        ));
-    }
-    if let Some(existing_hooks) = hooks_json.get("hooks") {
-        let Some(hooks_map) = existing_hooks.as_object() else {
-            return Err(KernError::Config(
-                "refusing to modify .claude/settings.json: `hooks` exists but is not a JSON object"
-                    .into(),
-            ));
-        };
-        if let Some(fragment_hooks) = hooks_fragment.get("hooks").and_then(Value::as_object) {
-            for event in fragment_hooks.keys() {
-                if let Some(existing_event) = hooks_map.get(event) {
-                    if !existing_event.is_array() {
-                        return Err(KernError::Config(format!(
-                            "refusing to modify .claude/settings.json: `hooks.{event}` exists but is not a JSON array"
-                        )));
-                    }
-                }
-            }
-        }
-    }
-
-    // Prepare both merged documents in memory before touching disk.
-    let mcp_servers = ensure_object(&mut mcp_json, "mcpServers", ".mcp.json")?;
-    let desired_mcp = &mcp_fragment["mcpServers"]["kern"];
-    let mut mcp_changed = false;
-    if let Some(existing) = mcp_servers.get("kern") {
-        if existing == desired_mcp {
-            actions.push(".mcp.json: kept existing mcpServers.kern entry".into());
-        } else if json_mcp_entry_invokes_kern(existing) {
-            actions.push(
-                ".mcp.json: kept existing mcpServers.kern entry (already invokes kern mcp)".into(),
-            );
-        } else {
-            conflicts.push(
-                ".mcp.json: existing mcpServers.kern does not invoke `kern mcp` and was left unchanged"
-                    .into(),
-            );
-        }
-    } else {
-        mcp_servers.insert("kern".into(), desired_mcp.clone());
-        mcp_changed = true;
-        actions.push(".mcp.json: added mcpServers.kern".into());
-    }
-
-    let hooks_obj = ensure_object(&mut hooks_json, "hooks", ".claude/settings.json")?;
-    let mut hooks_changed = false;
-    if let Some(fragment_hooks) = hooks_fragment.get("hooks").and_then(Value::as_object) {
-        for (event, groups) in fragment_hooks {
-            let target = ensure_array(hooks_obj, event, ".claude/settings.json")?;
-            let already = target.iter().any(|group| {
-                group
-                    .get("hooks")
-                    .and_then(Value::as_array)
-                    .map(|handlers| {
-                        handlers.iter().any(|handler| {
-                            handler
-                                .get("command")
-                                .and_then(Value::as_str)
-                                .map(kern_adapter_claude_code::command_invokes_kern_hook)
-                                .unwrap_or(false)
-                        })
-                    })
-                    .unwrap_or(false)
-            });
-            if already {
-                actions.push(format!(
-                    ".claude/settings.json: kept existing {event} Kern hook"
-                ));
-                continue;
-            }
-            if let Some(groups) = groups.as_array() {
-                for group in groups {
-                    target.push(group.clone());
-                    hooks_changed = true;
-                    actions.push(format!(".claude/settings.json: added {event} hook"));
-                }
-            }
-        }
-    }
-
-    // Back up every file that will change, then write with cross-file rollback.
-    if mcp_changed {
-        backup_file(&mcp_path, &project.root, &backup_dir, &mut backups)?;
-    }
-    if hooks_changed {
-        backup_file(&hooks_path, &project.root, &backup_dir, &mut backups)?;
-    }
-    let mut wrote_mcp = false;
-    if mcp_changed {
-        write_json_pretty(&mcp_path, &mcp_json)?;
-        wrote_mcp = true;
-    }
-    if hooks_changed {
-        if let Err(err) = write_json_pretty(&hooks_path, &hooks_json) {
-            if wrote_mcp {
-                let _ = restore_file_bytes(&mcp_path, mcp_original.as_deref());
-            }
-            return Err(err);
-        }
-    }
-    let store = util::open_store(&project)?;
-    util::audit(
-        &store,
-        Some("user"),
-        "integrate.apply",
-        Some("claude-code"),
-        AuditOutcome::Info,
-        json!({
-            "actions": actions,
-            "backups": backups,
-            "conflicts": conflicts,
-            "complete": conflicts.is_empty()
-        }),
-        None,
-    )?;
-
-    if json {
-        util::print_json(&json!({
-            "adapter": "claude-code",
-            "mode": "apply",
-            "complete": conflicts.is_empty(),
-            "actions": actions,
-            "conflicts": conflicts,
-            "backups": backups,
-            "files": {
-                ".claude/settings.json": hooks_path.to_string_lossy(),
-                ".mcp.json": mcp_path.to_string_lossy()
-            }
-        }))?;
-    } else {
-        for action in &actions {
-            println!("{action}");
-        }
-        for conflict in &conflicts {
-            println!("Warning: {conflict}");
-        }
-        if !backups.is_empty() {
-            println!("Backups written under {}", backup_dir.display());
-        }
-        if conflicts.is_empty() {
-            println!("Review the files and restart your harness; run `kern doctor` afterwards.");
-        } else {
-            println!("Resolve the conflict(s) above, then run `kern doctor` and re-run integration if needed.");
-        }
-    }
-    Ok(0)
-}
-
-fn json_mcp_entry_invokes_kern(entry: &Value) -> bool {
-    let Some(object) = entry.as_object() else {
-        return false;
-    };
-    let Some(command) = object.get("command").and_then(Value::as_str) else {
-        return false;
-    };
-    let exe = command
-        .trim()
-        .trim_matches(|ch| ch == '"' || ch == '\'')
-        .replace('\\', "/");
-    let base = exe.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
-    let base = base.strip_suffix(".exe").unwrap_or(&base);
-    if base != "kern" {
-        return false;
-    }
-    object
-        .get("args")
-        .and_then(Value::as_array)
-        .is_some_and(|args| {
-            args.iter()
-                .filter_map(Value::as_str)
-                .any(|arg| arg == "mcp")
-        })
-}
-
-fn restore_file_bytes(path: &Path, original: Option<&[u8]>) -> Result<()> {
-    match original {
-        Some(bytes) => fs::write(path, bytes)?,
-        None => {
-            if path.exists() {
-                fs::remove_file(path)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn read_json_object_with_original(path: &Path) -> Result<(Value, Option<Vec<u8>>)> {
-    if !path.exists() {
-        return Ok((json!({}), None));
-    }
-    let bytes = fs::read(path)?;
-    let text = String::from_utf8(bytes.clone()).map_err(|err| {
-        KernError::Config(format!(
-            "refusing to modify {}: file is not valid UTF-8 ({err})",
-            path.display()
-        ))
-    })?;
-    if text.trim().is_empty() {
-        return Ok((json!({}), Some(bytes)));
-    }
-    let value: Value = serde_json::from_str(&text).map_err(|err| {
-        KernError::Config(format!(
-            "refusing to modify {}: invalid JSON ({err})",
-            path.display()
-        ))
-    })?;
-    if !value.is_object() {
-        return Err(KernError::Config(format!(
-            "refusing to modify {}: top-level JSON value is not an object",
-            path.display()
-        )));
-    }
-    Ok((value, Some(bytes)))
-}
-
-fn ensure_object<'a>(
-    value: &'a mut Value,
-    key: &str,
-    file_label: &str,
-) -> Result<&'a mut serde_json::Map<String, Value>> {
-    match value.get(key) {
-        Some(Value::Object(_)) => {}
-        Some(_) => {
-            return Err(KernError::Config(format!(
-                "refusing to modify {file_label}: `{key}` exists but is not a JSON object"
-            )))
-        }
-        None => {
-            value[key] = json!({});
-        }
-    }
-    Ok(value[key].as_object_mut().expect("object checked above"))
-}
-
-fn ensure_array<'a>(
-    object: &'a mut serde_json::Map<String, Value>,
-    key: &str,
-    file_label: &str,
-) -> Result<&'a mut Vec<Value>> {
-    match object.get(key) {
-        Some(Value::Array(_)) => {}
-        Some(_) => {
-            return Err(KernError::Config(format!(
-                "refusing to modify {file_label}: `{key}` exists but is not a JSON array"
-            )))
-        }
-        None => {
-            object.insert(key.to_string(), json!([]));
-        }
-    }
-    Ok(object
-        .get_mut(key)
-        .and_then(Value::as_array_mut)
-        .expect("array checked above"))
-}
-
-fn backup_file(
-    path: &Path,
-    root: &Path,
-    backup_dir: &Path,
-    backups: &mut Vec<String>,
-) -> Result<()> {
-    if !path.exists() {
-        return Ok(());
-    }
-    fs::create_dir_all(backup_dir)?;
-    let name = path
-        .strip_prefix(root)
-        .ok()
-        .map(|p| p.to_string_lossy().replace(['/', '\\'], "__"))
-        .unwrap_or_else(|| {
-            path.file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| "config.json".into())
-        });
-    let target = backup_dir.join(format!("{name}.bak"));
-    fs::copy(path, &target)?;
-    backups.push(target.to_string_lossy().to_string());
-    Ok(())
-}
-
-fn write_json_pretty(path: &Path, value: &Value) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let mut text = serde_json::to_string_pretty(value)?;
-    text.push('\n');
-    let file_name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().to_string())
-        .unwrap_or_else(|| "config.json".to_string());
-    let tmp = path.with_file_name(format!(".{file_name}.tmp-{}", util::unique_suffix()));
-    fs::write(&tmp, text)?;
-    if let Err(err) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(KernError::Io(err));
-    }
-    Ok(())
 }

@@ -568,11 +568,14 @@ pub struct IntegrateArgs {
     /// Harness id (currently: claude-code).
     pub adapter: String,
     /// Print configuration snippets without touching files (default unless --yes).
-    #[arg(long)]
+    #[arg(long, conflicts_with = "remove")]
     pub print: bool,
     /// Merge snippets into project config files after backing up existing files.
     #[arg(long, conflicts_with = "print")]
     pub yes: bool,
+    /// Remove Kern-managed hooks and the Kern MCP entry (preview unless --yes).
+    #[arg(long)]
+    pub remove: bool,
 }
 
 #[derive(Args, Debug)]
@@ -596,4 +599,7 @@ pub struct UninstallArgs {
     /// Also remove machine-level files in ~/.kern (registry + global config).
     #[arg(long)]
     pub purge_home: bool,
+    /// Keep Kern hooks and the Kern MCP entry in harness config files.
+    #[arg(long)]
+    pub keep_integration: bool,
 }

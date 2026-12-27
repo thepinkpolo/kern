@@ -241,8 +241,10 @@ pub fn post_tool_failure_output(context: &str) -> Value {
 
 /// Build the Claude Code `settings.json` fragment that registers Kern hooks.
 ///
-/// Registers `PreToolUse` with matcher `"*"` and the session, prompt, post-tool
-/// and end events without a matcher. Every hook runs
+/// Registers `PreToolUse` for tool calls Kern can evaluate
+/// (`Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit`), `PostToolUse` and
+/// `PostToolUseFailure` for shell commands (`Bash|PowerShell`), and the
+/// session, prompt and stop events without a matcher. Every hook runs
 /// `"{kern_command} hook claude-code"` with a 10 second timeout.
 pub fn hook_settings_snippet(kern_command: &str) -> Value {
     let command = format!("{} hook {HARNESS_ID}", kern_command.trim());
@@ -254,13 +256,19 @@ pub fn hook_settings_snippet(kern_command: &str) -> Value {
     json!({
         "hooks": {
             "PreToolUse": [{
-                "matcher": "*",
+                "matcher": "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit",
                 "hooks": [hook.clone()],
             }],
             "SessionStart": [{ "hooks": [hook.clone()] }],
             "UserPromptSubmit": [{ "hooks": [hook.clone()] }],
-            "PostToolUse": [{ "hooks": [hook.clone()] }],
-            "PostToolUseFailure": [{ "hooks": [hook.clone()] }],
+            "PostToolUse": [{
+                "matcher": "Bash|PowerShell",
+                "hooks": [hook.clone()],
+            }],
+            "PostToolUseFailure": [{
+                "matcher": "Bash|PowerShell",
+                "hooks": [hook.clone()],
+            }],
             "Stop": [{ "hooks": [hook.clone()] }],
             "SessionEnd": [{ "hooks": [hook] }],
         }
@@ -808,21 +816,28 @@ mod tests {
 
         let pre_tool = hooks["PreToolUse"].as_array().expect("PreToolUse array");
         assert_eq!(pre_tool.len(), 1);
-        assert_eq!(pre_tool[0]["matcher"], "*");
+        assert_eq!(
+            pre_tool[0]["matcher"],
+            "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit"
+        );
         let pre_hooks = pre_tool[0]["hooks"].as_array().expect("PreToolUse hooks");
         assert_eq!(pre_hooks.len(), 1);
         assert_eq!(pre_hooks[0]["type"], "command");
         assert_eq!(pre_hooks[0]["command"], "kern hook claude-code");
         assert_eq!(pre_hooks[0]["timeout"], 10);
 
-        for event in [
-            "SessionStart",
-            "UserPromptSubmit",
-            "PostToolUse",
-            "PostToolUseFailure",
-            "Stop",
-            "SessionEnd",
-        ] {
+        for event in ["PostToolUse", "PostToolUseFailure"] {
+            let entries = hooks[event].as_array().expect("event entries");
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0]["matcher"], "Bash|PowerShell", "{event} matcher");
+            let event_hooks = entries[0]["hooks"].as_array().expect("event hooks");
+            assert_eq!(event_hooks.len(), 1);
+            assert_eq!(event_hooks[0]["type"], "command");
+            assert_eq!(event_hooks[0]["command"], "kern hook claude-code");
+            assert_eq!(event_hooks[0]["timeout"], 10);
+        }
+
+        for event in ["SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"] {
             let entries = hooks[event].as_array().expect("event entries");
             assert_eq!(entries.len(), 1);
             assert!(entries[0].get("matcher").is_none(), "{event} has matcher");
