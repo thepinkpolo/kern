@@ -1709,3 +1709,34 @@ fn hook_runner_is_fail_open_and_refreshes_automatically_on_session_start() {
     let unknown_adapter = env.run(&["hook", "not-an-adapter"]);
     assert!(!unknown_adapter.status.success());
 }
+
+#[test]
+fn locate_command_prints_precise_path_line_hints_and_empty_for_chatter() {
+    let env = TestEnv::new();
+    env.init();
+
+    let hints = env.json(&["--json", "locate", "smoke test"]);
+    let list = hints.as_array().expect("locate returns a JSON array");
+    assert!(!list.is_empty());
+    assert_eq!(list[0]["path"], "tests/basic.rs");
+    assert_eq!(list[0]["name"], "smoke");
+    assert_eq!(list[0]["kind"], "function");
+    assert_eq!(list[0]["line"], 1);
+    assert!(list[0]["score"].as_f64().unwrap() > 0.0);
+
+    let limited = env.json(&["--json", "locate", "smoke", "--limit", "1"]);
+    assert_eq!(limited.as_array().unwrap().len(), 1);
+
+    let chatter = env.json(&["--json", "locate", "merhaba"]);
+    assert_eq!(chatter.as_array().unwrap().len(), 0);
+
+    let human = env.run(&["locate", "smoke"]);
+    assert!(human.status.success());
+    let text = String::from_utf8_lossy(&human.stdout);
+    assert!(text.contains("tests/basic.rs:1"), "human output: {text}");
+    assert!(text.contains("smoke"), "human output: {text}");
+
+    let empty_human = env.run(&["locate", "devam et"]);
+    assert!(empty_human.status.success());
+    assert!(String::from_utf8_lossy(&empty_human.stdout).contains("No code hints"));
+}

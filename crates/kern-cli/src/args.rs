@@ -51,6 +51,8 @@ pub enum Command {
     },
     /// Build a budgeted context pack for a task query.
     Context(ContextArgs),
+    /// Locate likely code definitions for a prompt as path:line hints.
+    Locate(LocateArgs),
     /// Manage persistent project knowledge.
     Knowledge {
         #[command(subcommand)]
@@ -152,6 +154,16 @@ pub struct ContextArgs {
     /// Print the complete pack object as JSON (same as global --json).
     #[arg(long)]
     pub show_meta: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct LocateArgs {
+    /// Prompt, question or identifiers describing the code to locate.
+    #[arg(required = true, num_args = 1..)]
+    pub query: Vec<String>,
+    /// Maximum number of hints to print.
+    #[arg(long, default_value_t = 5)]
+    pub limit: usize,
 }
 
 #[derive(Subcommand, Debug)]
