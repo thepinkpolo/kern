@@ -6,6 +6,8 @@ Claude Code 2.1 with Claude Haiku 5.5 at low effort on Windows 11, working on
 this repository at commit `3f469eb`. Graded by code, not by a model. "Weighted
 tokens" are `input + 1.25 * cache write + 0.1 * cache read + 5 * output`, which
 follows API price ratios. It is not the formula of any subscription limit.
+Every run is listed in
+[`benchmarks-ab-results.json`](https://github.com/thepinkpolo/kern/blob/main/docs/benchmarks-ab-results.json).
 
 ### Single short tasks
 
