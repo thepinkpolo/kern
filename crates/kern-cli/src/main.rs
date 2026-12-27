@@ -5,6 +5,7 @@ mod check;
 mod hook;
 mod integrate;
 mod locate;
+mod usage_sessions;
 mod util;
 
 use std::fs;
@@ -1799,6 +1800,7 @@ fn cmd_usage(json: bool, dir: Option<&Path>, command: UsageCommand) -> Result<i3
     let project = util::discover_project(dir)?;
     let store = util::open_store(&project)?;
     match command {
+        UsageCommand::Sessions { limit } => usage_sessions::run(json, &store, limit)?,
         UsageCommand::Summary { since } => {
             let summary = store.usage_summary(since.as_deref())?;
             if json {

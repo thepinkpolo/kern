@@ -443,6 +443,11 @@ pub enum UsageCommand {
         #[arg(long)]
         since: Option<String>,
     },
+    /// Show tokens measured from harness transcripts, per session.
+    Sessions {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
     /// List recent usage events.
     List {
         #[arg(long, default_value_t = 50)]

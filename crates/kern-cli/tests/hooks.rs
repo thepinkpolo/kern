@@ -155,6 +155,10 @@ fn a_large_conversation_is_reported_to_the_developer_only_and_only_once() {
     assert!(first["systemMessage"].as_str().unwrap().contains("210k"));
     assert_eq!(context(&first), "");
     assert_eq!(env.prompt("s1", "merhaba"), Value::Null);
+    let usage: Value =
+        serde_json::from_str(&env.kern(&["--json", "usage", "sessions"], None)).unwrap();
+    assert_eq!(usage[0]["requests"], 1);
+    assert_eq!(usage[0]["cache_read_tokens"], 210_000);
 }
 
 #[test]
