@@ -57,11 +57,21 @@ pub fn manifest() -> AdapterManifest {
         .expect("claude-code is a built-in adapter manifest")
 }
 
-/// Whether a hook command invokes the Kern Claude Code hook, e.g.
+/// Whether a hook command starts with the Kern Claude Code hook, e.g.
 /// `kern hook claude-code` or `"/opt/kern/bin/kern.exe" hook claude-code`.
+///
+/// This lenient check also accepts composite shell commands such as
+/// `kern hook claude-code && notify-send done`; use [`command_is_exact_kern_hook`]
+/// when deciding whether Kern owns (and may remove or rewrite) a handler.
 ///
 /// Matching is token-based (not substring-based) so unrelated commands that
 /// merely mention the words cannot be confused with a Kern hook.
+fn push_command_token(tokens: &mut Vec<String>, current: &mut String) {
+    if !current.is_empty() {
+        tokens.push(std::mem::take(current));
+    }
+}
+
 fn split_command_tokens(command: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
@@ -79,23 +89,21 @@ fn split_command_tokens(command: &str) -> Vec<String> {
                 if ch == '"' || ch == '\'' {
                     quote = Some(ch);
                 } else if ch.is_whitespace() {
-                    if !current.is_empty() {
-                        tokens.push(std::mem::take(&mut current));
-                    }
+                    push_command_token(&mut tokens, &mut current);
+                } else if matches!(ch, ';' | '&' | '|' | '<' | '>' | '(' | ')') {
+                    push_command_token(&mut tokens, &mut current);
+                    tokens.push(ch.to_string());
                 } else {
                     current.push(ch);
                 }
             }
         }
     }
-    if !current.is_empty() {
-        tokens.push(current);
-    }
+    push_command_token(&mut tokens, &mut current);
     tokens
 }
 
-pub fn command_invokes_kern_hook(command: &str) -> bool {
-    let tokens = split_command_tokens(command);
+fn tokens_start_with_kern_hook(tokens: &[String]) -> bool {
     if tokens.len() < 3 || tokens[1] != "hook" || tokens[2] != "claude-code" {
         return false;
     }
@@ -103,6 +111,21 @@ pub fn command_invokes_kern_hook(command: &str) -> bool {
     let base = exe.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
     let base = base.strip_suffix(".exe").unwrap_or(&base);
     base == "kern"
+}
+
+/// Whether a hook command runs the Kern Claude Code hook at the start of the
+/// command, including composite commands (`kern hook claude-code && ...`).
+/// Used to detect whether Kern already fires for an event.
+pub fn command_invokes_kern_hook(command: &str) -> bool {
+    tokens_start_with_kern_hook(&split_command_tokens(command))
+}
+
+/// Whether a hook command is exactly `<kern executable> hook claude-code`
+/// with no extra arguments or chained shell commands.
+/// Used for handler ownership (upgrade and removal).
+pub fn command_is_exact_kern_hook(command: &str) -> bool {
+    let tokens = split_command_tokens(command);
+    tokens.len() == 3 && tokens_start_with_kern_hook(&tokens)
 }
 
 /// Claude Code hook events this adapter normalizes.
@@ -811,10 +834,36 @@ mod tests {
         assert!(command_invokes_kern_hook(
             "/usr/local/bin/kern hook claude-code --x"
         ));
+        assert!(command_invokes_kern_hook(
+            "kern hook claude-code && notify-send done"
+        ));
+        assert!(command_invokes_kern_hook(
+            "kern hook claude-code; ./my-notify.sh"
+        ));
         assert!(!command_invokes_kern_hook("echo kern hook claude-code"));
         assert!(!command_invokes_kern_hook("notkern hook claude-code"));
         assert!(!command_invokes_kern_hook("kern hook other"));
         assert!(!command_invokes_kern_hook("kern"));
+        assert!(!command_invokes_kern_hook("kern && hook claude-code"));
+
+        assert!(command_is_exact_kern_hook("kern hook claude-code"));
+        assert!(command_is_exact_kern_hook(
+            "\"C:\\Program Files\\Kern\\kern.exe\" hook claude-code"
+        ));
+        assert!(command_is_exact_kern_hook(
+            "  /usr/local/bin/kern hook claude-code  "
+        ));
+        assert!(!command_is_exact_kern_hook(
+            "/usr/local/bin/kern hook claude-code --x"
+        ));
+        assert!(!command_is_exact_kern_hook(
+            "kern hook claude-code && notify-send done"
+        ));
+        assert!(!command_is_exact_kern_hook(
+            "kern hook claude-code; ./my-notify.sh"
+        ));
+        assert!(!command_is_exact_kern_hook("echo kern hook claude-code"));
+        assert!(!command_is_exact_kern_hook("kern hook claude-code2"));
     }
 
     #[test]

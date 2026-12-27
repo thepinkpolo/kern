@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 
 use kern_core::models::AuditOutcome;
@@ -20,6 +21,7 @@ const MCP_REL: &str = ".mcp.json";
 pub struct RemovalPreview {
     pub changed: bool,
     pub actions: Vec<String>,
+    pub warnings: Vec<String>,
     pub deleted_files: Vec<String>,
 }
 
@@ -28,13 +30,80 @@ pub struct RemovalPreview {
 pub struct RemovalReport {
     pub changed: bool,
     pub actions: Vec<String>,
+    pub warnings: Vec<String>,
     pub backups: Vec<String>,
     pub backup_dir: Option<PathBuf>,
     pub deleted_files: Vec<String>,
 }
 
+#[derive(Debug, Clone)]
+struct JsonFormat {
+    bom: bool,
+    crlf: bool,
+    trailing_newline: bool,
+    indent: String,
+}
+
+impl Default for JsonFormat {
+    fn default() -> Self {
+        Self {
+            bom: false,
+            crlf: false,
+            trailing_newline: true,
+            indent: "  ".to_string(),
+        }
+    }
+}
+
+impl JsonFormat {
+    fn detect(bytes: &[u8]) -> Self {
+        let mut format = Self::default();
+        let body = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            format.bom = true;
+            &bytes[3..]
+        } else {
+            bytes
+        };
+        let Ok(text) = std::str::from_utf8(body) else {
+            return format;
+        };
+        if text.is_empty() {
+            return format;
+        }
+        format.trailing_newline = text.ends_with('\n');
+        if let Some(index) = text.find('\n') {
+            format.crlf = index > 0 && text.as_bytes()[index - 1] == b'\r';
+        }
+        for line in text.lines() {
+            let trimmed = line.trim_start_matches([' ', '\t']);
+            if trimmed.is_empty() {
+                continue;
+            }
+            let ws_len = line.len() - trimmed.len();
+            if ws_len == 0 {
+                continue;
+            }
+            let ws = &line[..ws_len];
+            if ws.contains('\t') {
+                format.indent = "\t".to_string();
+            } else {
+                format.indent = " ".repeat(ws_len);
+            }
+            break;
+        }
+        format
+    }
+}
+
+struct LoadedJson {
+    value: Value,
+    original: Option<Vec<u8>>,
+    format: JsonFormat,
+}
+
 struct FilePlan {
     path: PathBuf,
+    format: JsonFormat,
     original: Option<Vec<u8>>,
     json: Value,
     changed: bool,
@@ -45,6 +114,7 @@ struct RemovalPlan {
     hooks: FilePlan,
     mcp: FilePlan,
     actions: Vec<String>,
+    warnings: Vec<String>,
     deleted_files: Vec<String>,
 }
 
@@ -60,6 +130,7 @@ pub fn preview_integration_removal(project: &ProjectPaths) -> Result<RemovalPrev
     Ok(RemovalPreview {
         changed: plan.changed(),
         actions: plan.actions.clone(),
+        warnings: plan.warnings.clone(),
         deleted_files: plan.deleted_files.clone(),
     })
 }
@@ -122,8 +193,11 @@ pub fn cmd_integrate(json: bool, dir: Option<&Path>, args: IntegrateArgs) -> Res
     // or wrong-shaped second file cannot leave a partially merged config.
     let mcp_path = project.root.join(MCP_REL);
     let hooks_path = project.root.join(HOOKS_REL);
-    let (mut mcp_json, mcp_original) = read_json_object_with_original(&mcp_path)?;
-    let (mut hooks_json, _hooks_original) = read_json_object_with_original(&hooks_path)?;
+    let mcp_loaded = read_json_object_with_original(&mcp_path)?;
+    let hooks_loaded = read_json_object_with_original(&hooks_path)?;
+    let (mut mcp_json, mcp_original, mcp_format) =
+        (mcp_loaded.value, mcp_loaded.original, mcp_loaded.format);
+    let (mut hooks_json, hooks_format) = (hooks_loaded.value, hooks_loaded.format);
     if mcp_json
         .get("mcpServers")
         .is_some_and(|value| !value.is_object())
@@ -189,73 +263,15 @@ pub fn cmd_integrate(json: bool, dir: Option<&Path>, args: IntegrateArgs) -> Res
                 .and_then(Value::as_array)
                 .and_then(|handlers| handlers.first())
                 .and_then(Value::as_object);
-            let mut found_kern = false;
-            let mut updated_event = false;
-            for group in target.iter_mut() {
-                let Some(group_obj) = group.as_object_mut() else {
-                    continue;
-                };
-                let Some(handlers) = group_obj.get_mut("hooks").and_then(Value::as_array_mut)
-                else {
-                    continue;
-                };
-                let handler_count = handlers.len();
-                let mut kern_handlers = 0usize;
-                for handler in handlers.iter_mut() {
-                    let invokes_kern = handler
-                        .get("command")
-                        .and_then(Value::as_str)
-                        .is_some_and(kern_adapter_claude_code::command_invokes_kern_hook);
-                    if !invokes_kern {
-                        continue;
-                    }
-                    kern_handlers += 1;
-                    found_kern = true;
-                    if let (Some(handler_obj), Some(desired_obj)) =
-                        (handler.as_object_mut(), desired_hook)
-                    {
-                        for (key, value) in desired_obj {
-                            if key == "command" {
-                                continue;
-                            }
-                            if handler_obj.get(key) != Some(value) {
-                                handler_obj.insert(key.clone(), value.clone());
-                                updated_event = true;
-                            }
-                        }
-                    }
-                }
-                if kern_handlers == 0 {
-                    continue;
-                }
-                let all_kern = kern_handlers == handler_count;
-                if let Some(desired_group) = desired_group {
-                    if let Some(matcher) = desired_group.get("matcher") {
-                        if all_kern && group_obj.get("matcher") != Some(matcher) {
-                            group_obj.insert("matcher".into(), matcher.clone());
-                            updated_event = true;
-                        }
-                    } else if all_kern && group_obj.contains_key("matcher") {
-                        remove_key_preserving_order(group_obj, "matcher");
-                        updated_event = true;
-                    }
-                }
-            }
-            if found_kern {
-                if updated_event {
-                    hooks_changed = true;
-                    actions.push(format!(".claude/settings.json: updated {event} Kern hook"));
-                } else {
-                    actions.push(format!(
-                        ".claude/settings.json: kept existing {event} Kern hook"
-                    ));
-                }
-            } else if let Some(groups) = groups.as_array() {
-                for group in groups {
-                    target.push(group.clone());
-                    hooks_changed = true;
-                    actions.push(format!(".claude/settings.json: added {event} hook"));
-                }
+            if merge_hook_event(
+                target,
+                event,
+                groups,
+                desired_group,
+                desired_hook,
+                &mut actions,
+            ) {
+                hooks_changed = true;
             }
         }
     }
@@ -269,11 +285,11 @@ pub fn cmd_integrate(json: bool, dir: Option<&Path>, args: IntegrateArgs) -> Res
     }
     let mut wrote_mcp = false;
     if mcp_changed {
-        write_json_pretty(&mcp_path, &mcp_json)?;
+        write_json_pretty(&mcp_path, &mcp_json, &mcp_format)?;
         wrote_mcp = true;
     }
     if hooks_changed {
-        if let Err(err) = write_json_pretty(&hooks_path, &hooks_json) {
+        if let Err(err) = write_json_pretty(&hooks_path, &hooks_json, &hooks_format) {
             if wrote_mcp {
                 let _ = restore_file_bytes(&mcp_path, mcp_original.as_deref());
             }
@@ -328,6 +344,182 @@ pub fn cmd_integrate(json: bool, dir: Option<&Path>, args: IntegrateArgs) -> Res
     Ok(0)
 }
 
+fn merge_hook_event(
+    target: &mut Vec<Value>,
+    event: &str,
+    fragment_groups: &Value,
+    desired_group: Option<&Map<String, Value>>,
+    desired_hook: Option<&Map<String, Value>>,
+    actions: &mut Vec<String>,
+) -> bool {
+    let desired_matcher = desired_group.and_then(|group| group.get("matcher"));
+    let required_matcher = desired_matcher.and_then(Value::as_str);
+    let original_len = target.len();
+    let mut found_kern = false;
+    let mut updated_event = false;
+    let mut new_groups = Vec::new();
+
+    for group in target.iter_mut().take(original_len) {
+        let Some(group_obj) = group.as_object_mut() else {
+            continue;
+        };
+        let matcher_covers_needs = matcher_covers(group_obj.get("matcher"), required_matcher);
+        let mut owned_count = 0usize;
+        let mut split_handlers: Option<Vec<Value>> = None;
+        {
+            let Some(handlers) = group_obj.get_mut("hooks").and_then(Value::as_array_mut) else {
+                continue;
+            };
+            let handler_count = handlers.len();
+            for handler in handlers.iter_mut() {
+                let command = handler.get("command").and_then(Value::as_str);
+                let exact =
+                    command.is_some_and(kern_adapter_claude_code::command_is_exact_kern_hook);
+                let invokes =
+                    command.is_some_and(kern_adapter_claude_code::command_invokes_kern_hook);
+                if invokes {
+                    found_kern = true;
+                }
+                if !exact {
+                    continue;
+                }
+                owned_count += 1;
+                if let Some(desired_obj) = desired_hook {
+                    if update_owned_handler(handler, desired_obj) {
+                        updated_event = true;
+                    }
+                }
+            }
+            if owned_count > 0 && !matcher_covers_needs && owned_count < handler_count {
+                let old_handlers = std::mem::take(handlers);
+                let mut kept = Vec::with_capacity(old_handlers.len() - owned_count);
+                let mut extracted = Vec::with_capacity(owned_count);
+                for handler in old_handlers {
+                    if handler_is_owned_kern_hook(&handler) {
+                        extracted.push(handler);
+                    } else {
+                        kept.push(handler);
+                    }
+                }
+                *handlers = kept;
+                split_handlers = Some(extracted);
+            }
+        }
+        if owned_count == 0 {
+            continue;
+        }
+        if let Some(extracted) = split_handlers {
+            let mut new_group = desired_group.cloned().unwrap_or_default();
+            new_group.insert("hooks".into(), Value::Array(extracted));
+            new_groups.push(Value::Object(new_group));
+            updated_event = true;
+        } else if !matcher_covers_needs {
+            match desired_matcher {
+                Some(Value::String(matcher)) => {
+                    let desired_value = Value::String(matcher.clone());
+                    if group_obj.get("matcher") != Some(&desired_value) {
+                        group_obj.insert("matcher".into(), desired_value);
+                        updated_event = true;
+                    }
+                }
+                _ => {
+                    if group_obj.contains_key("matcher") {
+                        remove_key_preserving_order(group_obj, "matcher");
+                        updated_event = true;
+                    }
+                }
+            }
+        }
+    }
+    if !new_groups.is_empty() {
+        target.extend(new_groups);
+    }
+    if found_kern {
+        if updated_event {
+            actions.push(format!(".claude/settings.json: updated {event} Kern hook"));
+        } else {
+            actions.push(format!(
+                ".claude/settings.json: kept existing {event} Kern hook"
+            ));
+        }
+    } else if let Some(groups) = fragment_groups.as_array() {
+        for group in groups {
+            target.push(group.clone());
+            updated_event = true;
+            actions.push(format!(".claude/settings.json: added {event} hook"));
+        }
+    }
+    updated_event
+}
+
+fn matcher_covers(matcher: Option<&Value>, required: Option<&str>) -> bool {
+    let Some(matcher) = matcher else {
+        return true;
+    };
+    let Some(matcher) = matcher.as_str() else {
+        return false;
+    };
+    let matcher = matcher.trim();
+    if matcher.is_empty() || matcher == "*" {
+        return true;
+    }
+    let available: Vec<&str> = matcher.split('|').map(str::trim).collect();
+    if available.contains(&"*") {
+        return true;
+    }
+    let Some(required) = required else {
+        return false;
+    };
+    required
+        .split('|')
+        .map(str::trim)
+        .filter(|tool| !tool.is_empty())
+        .all(|tool| available.contains(&tool))
+}
+
+fn update_owned_handler(handler: &mut Value, desired: &Map<String, Value>) -> bool {
+    let Some(handler_obj) = handler.as_object_mut() else {
+        return false;
+    };
+    let mut updated = false;
+    for (key, value) in desired {
+        if key == "command" {
+            continue;
+        }
+        if key == "timeout" {
+            match handler_obj.get("timeout") {
+                None => {
+                    handler_obj.insert(key.clone(), value.clone());
+                    updated = true;
+                }
+                Some(existing) => {
+                    let lower = matches!(
+                        (existing.as_f64(), value.as_f64()),
+                        (Some(current), Some(desired)) if current < desired
+                    );
+                    if lower {
+                        handler_obj.insert(key.clone(), value.clone());
+                        updated = true;
+                    }
+                }
+            }
+            continue;
+        }
+        if handler_obj.get(key) != Some(value) {
+            handler_obj.insert(key.clone(), value.clone());
+            updated = true;
+        }
+    }
+    updated
+}
+
+fn handler_is_owned_kern_hook(handler: &Value) -> bool {
+    handler
+        .get("command")
+        .and_then(Value::as_str)
+        .is_some_and(kern_adapter_claude_code::command_is_exact_kern_hook)
+}
+
 fn cmd_remove_integration(json: bool, project: &ProjectPaths, apply: bool) -> Result<i32> {
     let hooks_path = project.root.join(HOOKS_REL);
     let mcp_path = project.root.join(MCP_REL);
@@ -340,6 +532,7 @@ fn cmd_remove_integration(json: bool, project: &ProjectPaths, apply: bool) -> Re
                 "applied": false,
                 "changed": preview.changed,
                 "actions": preview.actions,
+                "warnings": preview.warnings,
                 "deleted_files": preview.deleted_files,
                 "files": {
                     ".claude/settings.json": hooks_path.to_string_lossy(),
@@ -356,6 +549,9 @@ fn cmd_remove_integration(json: bool, project: &ProjectPaths, apply: bool) -> Re
                     println!("  {action}");
                 }
             }
+            for warning in &preview.warnings {
+                println!("  Warning: {warning}");
+            }
             println!("Re-run with --yes to remove these Kern integration entries.");
         }
         return Ok(0);
@@ -370,6 +566,7 @@ fn cmd_remove_integration(json: bool, project: &ProjectPaths, apply: bool) -> Re
             "applied": true,
             "changed": report.changed,
             "actions": report.actions,
+            "warnings": report.warnings,
             "deleted_files": report.deleted_files,
             "backups": report.backups,
             "backup_dir": report.backup_dir.as_ref().map(|path| path.to_string_lossy().to_string()),
@@ -385,6 +582,9 @@ fn cmd_remove_integration(json: bool, project: &ProjectPaths, apply: bool) -> Re
             for action in &report.actions {
                 println!("{action}");
             }
+        }
+        for warning in &report.warnings {
+            println!("Warning: {warning}");
         }
         if let Some(backup_dir) = &report.backup_dir {
             if !report.backups.is_empty() {
@@ -406,6 +606,7 @@ fn audit_removal(project: &ProjectPaths, report: &RemovalReport) {
             AuditOutcome::Info,
             json!({
                 "actions": report.actions,
+                "warnings": report.warnings,
                 "backups": report.backups,
                 "deleted_files": report.deleted_files,
             }),
@@ -417,8 +618,15 @@ fn audit_removal(project: &ProjectPaths, report: &RemovalReport) {
 fn plan_removal(project: &ProjectPaths) -> Result<RemovalPlan> {
     let hooks_path = project.root.join(HOOKS_REL);
     let mcp_path = project.root.join(MCP_REL);
-    let (mut hooks_json, hooks_original) = read_json_object_with_original(&hooks_path)?;
-    let (mut mcp_json, mcp_original) = read_json_object_with_original(&mcp_path)?;
+    let hooks_loaded = read_json_object_with_original(&hooks_path)?;
+    let mcp_loaded = read_json_object_with_original(&mcp_path)?;
+    let (mut hooks_json, hooks_original, hooks_format) = (
+        hooks_loaded.value,
+        hooks_loaded.original,
+        hooks_loaded.format,
+    );
+    let (mut mcp_json, mcp_original, mcp_format) =
+        (mcp_loaded.value, mcp_loaded.original, mcp_loaded.format);
     if hooks_json
         .get("hooks")
         .is_some_and(|value| !value.is_object())
@@ -438,9 +646,10 @@ fn plan_removal(project: &ProjectPaths) -> Result<RemovalPlan> {
     }
 
     let mut actions = Vec::new();
+    let mut warnings = Vec::new();
     let mut deleted_files = Vec::new();
-    let hooks_changed =
-        hooks_original.is_some() && remove_kern_hooks(&mut hooks_json, &mut actions)?;
+    let hooks_changed = hooks_original.is_some()
+        && remove_kern_hooks(&mut hooks_json, &mut actions, &mut warnings)?;
     let hooks_delete = hooks_changed && is_empty_object(&hooks_json);
     if hooks_delete {
         actions.push(".claude/settings.json: delete empty file".into());
@@ -456,6 +665,7 @@ fn plan_removal(project: &ProjectPaths) -> Result<RemovalPlan> {
     Ok(RemovalPlan {
         hooks: FilePlan {
             path: hooks_path,
+            format: hooks_format,
             original: hooks_original,
             json: hooks_json,
             changed: hooks_changed,
@@ -463,12 +673,14 @@ fn plan_removal(project: &ProjectPaths) -> Result<RemovalPlan> {
         },
         mcp: FilePlan {
             path: mcp_path,
+            format: mcp_format,
             original: mcp_original,
             json: mcp_json,
             changed: mcp_changed,
             delete: mcp_delete,
         },
         actions,
+        warnings,
         deleted_files,
     })
 }
@@ -509,6 +721,7 @@ fn apply_plan(
     Ok(RemovalReport {
         changed: plan.hooks.changed || plan.mcp.changed,
         actions: plan.actions,
+        warnings: plan.warnings,
         backups,
         backup_dir,
         deleted_files: plan.deleted_files,
@@ -517,16 +730,21 @@ fn apply_plan(
 
 fn apply_file_plan(plan: &FilePlan) -> Result<()> {
     if plan.delete {
-        if plan.path.exists() {
-            fs::remove_file(&plan.path)?;
+        let target = resolve_write_target(&plan.path);
+        if target.exists() {
+            fs::remove_file(&target)?;
         }
     } else {
-        write_json_pretty(&plan.path, &plan.json)?;
+        write_json_pretty(&plan.path, &plan.json, &plan.format)?;
     }
     Ok(())
 }
 
-fn remove_kern_hooks(root: &mut Value, actions: &mut Vec<String>) -> Result<bool> {
+fn remove_kern_hooks(
+    root: &mut Value,
+    actions: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+) -> Result<bool> {
     let Some(root_obj) = root.as_object_mut() else {
         return Ok(false);
     };
@@ -557,10 +775,27 @@ fn remove_kern_hooks(root: &mut Value, actions: &mut Vec<String>) -> Result<bool
                 if let Some(handlers_value) = group_obj.get_mut("hooks") {
                     if let Some(handlers) = handlers_value.as_array_mut() {
                         let before = handlers.len();
-                        handlers.retain(|handler| !handler_invokes_kern_hook(handler));
-                        if handlers.len() != before {
+                        let old_handlers = std::mem::take(handlers);
+                        let mut kept = Vec::with_capacity(before);
+                        for handler in old_handlers {
+                            let command = handler
+                                .get("command")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
+                            if kern_adapter_claude_code::command_is_exact_kern_hook(command) {
+                                continue;
+                            }
+                            if kern_adapter_claude_code::command_invokes_kern_hook(command) {
+                                warnings.push(format!(
+                                    ".claude/settings.json: left custom {event} hook unchanged because Kern does not own it; edit it manually to remove Kern's hook: {command}"
+                                ));
+                            }
+                            kept.push(handler);
+                        }
+                        if kept.len() != before {
                             removed_in_group = true;
                         }
+                        *handlers = kept;
                     }
                 }
             }
@@ -621,13 +856,6 @@ fn remove_kern_mcp(root: &mut Value, actions: &mut Vec<String>) -> Result<bool> 
     Ok(true)
 }
 
-fn handler_invokes_kern_hook(handler: &Value) -> bool {
-    handler
-        .get("command")
-        .and_then(Value::as_str)
-        .is_some_and(kern_adapter_claude_code::command_invokes_kern_hook)
-}
-
 fn is_empty_object(value: &Value) -> bool {
     value.as_object().is_some_and(Map::is_empty)
 }
@@ -686,21 +914,31 @@ fn restore_file_bytes(path: &Path, original: Option<&[u8]>) -> Result<()> {
     Ok(())
 }
 
-fn read_json_object_with_original(path: &Path) -> Result<(Value, Option<Vec<u8>>)> {
+fn read_json_object_with_original(path: &Path) -> Result<LoadedJson> {
     if !path.exists() {
-        return Ok((json!({}), None));
+        return Ok(LoadedJson {
+            value: json!({}),
+            original: None,
+            format: JsonFormat::default(),
+        });
     }
     let bytes = fs::read(path)?;
+    let format = JsonFormat::detect(&bytes);
     let text = String::from_utf8(bytes.clone()).map_err(|err| {
         KernError::Config(format!(
             "refusing to modify {}: file is not valid UTF-8 ({err})",
             path.display()
         ))
     })?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     if text.trim().is_empty() {
-        return Ok((json!({}), Some(bytes)));
+        return Ok(LoadedJson {
+            value: json!({}),
+            original: Some(bytes),
+            format,
+        });
     }
-    let value: Value = serde_json::from_str(&text).map_err(|err| {
+    let value: Value = serde_json::from_str(text).map_err(|err| {
         KernError::Config(format!(
             "refusing to modify {}: invalid JSON ({err})",
             path.display()
@@ -712,7 +950,11 @@ fn read_json_object_with_original(path: &Path) -> Result<(Value, Option<Vec<u8>>
             path.display()
         )));
     }
-    Ok((value, Some(bytes)))
+    Ok(LoadedJson {
+        value,
+        original: Some(bytes),
+        format,
+    })
 }
 
 fn ensure_object<'a>(
@@ -781,19 +1023,66 @@ fn backup_file(
     Ok(())
 }
 
-fn write_json_pretty(path: &Path, value: &Value) -> Result<()> {
-    if let Some(parent) = path.parent() {
+fn format_json_bytes(value: &Value, format: &JsonFormat) -> Result<Vec<u8>> {
+    let mut json_bytes = Vec::new();
+    {
+        let mut serializer = serde_json::Serializer::with_formatter(
+            &mut json_bytes,
+            serde_json::ser::PrettyFormatter::with_indent(format.indent.as_bytes()),
+        );
+        value.serialize(&mut serializer)?;
+    }
+    let mut text = String::from_utf8(json_bytes)
+        .map_err(|err| KernError::Config(format!("serialized JSON is not valid UTF-8 ({err})")))?;
+    if format.crlf {
+        text = text.replace('\n', "\r\n");
+    }
+    if format.trailing_newline {
+        if format.crlf {
+            text.push_str("\r\n");
+        } else {
+            text.push('\n');
+        }
+    }
+    let mut out = Vec::with_capacity(text.len() + if format.bom { 3 } else { 0 });
+    if format.bom {
+        out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    }
+    out.extend_from_slice(text.as_bytes());
+    Ok(out)
+}
+
+fn resolve_write_target(path: &Path) -> PathBuf {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return path.to_path_buf();
+    };
+    if !metadata.file_type().is_symlink() {
+        return path.to_path_buf();
+    }
+    let Ok(link) = fs::read_link(path) else {
+        return path.to_path_buf();
+    };
+    let target = if link.is_absolute() {
+        link
+    } else {
+        path.parent().unwrap_or_else(|| Path::new(".")).join(link)
+    };
+    fs::canonicalize(&target).unwrap_or(target)
+}
+
+fn write_json_pretty(path: &Path, value: &Value, format: &JsonFormat) -> Result<()> {
+    let target = resolve_write_target(path);
+    if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
     }
-    let mut text = serde_json::to_string_pretty(value)?;
-    text.push('\n');
-    let file_name = path
+    let bytes = format_json_bytes(value, format)?;
+    let file_name = target
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
         .unwrap_or_else(|| "config.json".to_string());
-    let tmp = path.with_file_name(format!(".{file_name}.tmp-{}", util::unique_suffix()));
-    fs::write(&tmp, text)?;
-    if let Err(err) = fs::rename(&tmp, path) {
+    let tmp = target.with_file_name(format!(".{file_name}.tmp-{}", util::unique_suffix()));
+    fs::write(&tmp, bytes)?;
+    if let Err(err) = fs::rename(&tmp, &target) {
         let _ = fs::remove_file(&tmp);
         return Err(KernError::Io(err));
     }
