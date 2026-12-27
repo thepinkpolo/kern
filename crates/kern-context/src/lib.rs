@@ -24,6 +24,8 @@
 //! tokens are estimated against a baseline that would dump every fresh trusted
 //! entry without ranking or truncation.
 
+pub mod brief;
+
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -914,7 +916,8 @@ fn sanitize_query_display(query: &str) -> String {
 /// whitespace after `<` or `</`) with `‹`, so knowledge text can never close
 /// or spoof a Kern framing block.
 fn escape_framing_tags(input: &str) -> String {
-    const TAGS: [&[u8]; 3] = [b"untrusted", b"kern-context", b"kern-recovery"];
+    // `kern` also covers `kern-context` and `kern-recovery`.
+    const TAGS: [&[u8]; 2] = [b"untrusted", b"kern"];
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
     let mut index = 0usize;
