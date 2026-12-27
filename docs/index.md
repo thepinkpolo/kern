@@ -35,23 +35,21 @@ features:
 
 ## Status
 
-Kern **v0.2.0** continues the Phase 1 foundation with production-readiness work:
-automatic hook/MCP refresh, coexistence detection and conflict-safe integration,
-session recovery, measured usage ingestion, quality gates and Claude Code hook
-contract fixtures.
+Kern **v0.3.0** is about using fewer tokens in real Claude Code sessions: code
+hints instead of padded prompts, handoffs between sessions, condensed logs, and
+a benchmark that compares the same tasks with and without Kern.
 
 - Free and open-source (MIT)
 - Local-first: no cloud, no accounts, no telemetry, no mandatory Git/GitHub
-- Single native Rust binary with SQLite + FTS5 bundled (schema v3)
+- Single native Rust binary with SQLite + FTS5 bundled (schema v4)
 - Cross-platform: Windows, macOS, Linux
 - No background daemon; automation is hook/MCP invocation scoped
 
 Read the [architecture](/architecture), the verified
 [harness compatibility matrix](/compatibility), the [security and privacy
 model](/security-model), [acceptance evidence](/acceptance), and the living
-[backlog](/backlog). Known follow-ups include maintainer-performed live Claude
-Code hook execution, live Codex/OpenCode/T3 MCP checks, additional native
-adapters and automatic transcript-based usage readers.
+[backlog](/backlog). Known follow-ups include live Codex/OpenCode/T3 MCP checks and
+additional native adapters.
 
 ## Quick start
 

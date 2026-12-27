@@ -63,16 +63,24 @@ explicit control/rebuilding. `--rebuild` re-derives all derived knowledge
 Writes `ARCHITECTURE.md`, `DECISIONS.md`, `KNOWLEDGE.md`, `OVERVIEW.md`,
 `POLICIES.md`, `STATUS.md` and `knowledge.json` into `.kern/exports/`.
 
-### `kern uninstall [--yes] [--purge-home]`
+### `kern uninstall [--yes] [--purge-home] [--keep-integration]`
 
 Without `--yes`: prints what would be removed and exits 0 without changes. With
-`--yes`: removes `.kern/` for this project and its machine registry entry.
+`--yes`: removes `.kern/`, the machine registry entry, and Kern's hooks and MCP
+entry from the harness settings (`--keep-integration` leaves those). Integration
+backups move to `KERN_HOME/backups`. A hook command you combined with Kern's is
+kept and reported.
 `--purge-home` additionally removes only recognized Kern files from `KERN_HOME`
 (`config.toml`, `registry.json`, registry temp/lock entries), lists and
 preserves any unrelated files, and removes the directory only when empty.
 Other projects' own `.kern/` directories are untouched.
 
 ## Context and knowledge
+
+### `kern locate <QUERY>... [--limit N]`
+
+Prints likely definitions for a prompt as `path:line`, using the local symbol
+index. Prints nothing when no definition clearly stands out.
 
 ### `kern context [--query TEXT] [--max-tokens N] [--session ID] [--recover] [--show-meta]`
 
@@ -206,11 +214,12 @@ kept as-is. Locks are cooperative and expire by TTL (default
 - `kern audit export [--limit N] [--outcome ...] [--action ...] [--since TS] [--output FILE] [--force]`
   — JSON Lines to stdout or a file (refuses existing files without `--force`).
 - `kern usage summary [--since TS]` - separates measured tokens (reported via
-  `kern usage record` / MCP `kern_record_usage`; automatic transcript extraction
-  is not implemented), signed estimated tokens saved (each context estimate is
+  `kern usage record` / MCP `kern_record_usage`), signed estimated tokens saved (each context estimate is
   already net of framing overhead), bytes returned, Kern overhead bytes, and the
   sum of signed net estimates. Negative estimates are reported when a generous
   budget includes more metadata than the compact baseline dump.
+- `kern usage sessions [--limit N]` — reads this project's local Claude Code
+  transcripts and prints measured tokens per session. Stores no conversation text.
 - `kern usage list [--limit N] [--since TS]`
 - `kern usage record --operation NAME [--session ID] [--input-tokens N] [--output-tokens N] [--measured-tokens N] [--source TEXT] [--details JSON]`
   — records measured token usage reported by a harness/wrapper. At least one
@@ -255,7 +264,7 @@ Plugins are disabled by default and require explicit `plugins.trusted` entries.
 
 ## Integrations and protocols
 
-### `kern integrate claude-code [--print | --yes]`
+### `kern integrate claude-code [--print | --yes | --remove]`
 
 Prints `.claude/settings.json` hook and `.mcp.json` snippets, or with `--yes`
 merges them into existing JSON files without dropping unrelated keys or hooks,
@@ -265,7 +274,8 @@ changed files are written atomically and `.mcp.json` is rolled back if the
 settings write fails. An existing `mcpServers.kern` entry that does not invoke
 `kern mcp` is preserved and reported in `conflicts` (`complete: false`), never
 overwritten. Generated hooks include lifecycle `SessionStart`, `Stop` and
-`SessionEnd` for automatic maintenance.
+`SessionEnd` for automatic maintenance. `--remove --yes` takes Kern's entries
+out again and leaves everything else as it was.
 
 ### `kern mcp [--session SESSION]`
 

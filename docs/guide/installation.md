@@ -129,6 +129,7 @@ sh scripts/package-release.sh <triple> dist                 # Unix
 - `KERN_INSTALL_DIR` overrides the installer default directory.
 - `KERN_HOME` overrides the machine-level Kern home (`~/.kern`), useful for
   temporary projects and tests.
-- `kern uninstall` removes `.kern/` and the project's registry entry; add
+- `kern uninstall` removes `.kern/`, Kern's hooks and MCP entry, and the project's
+  registry entry; add
   `--purge-home` to remove only recognized Kern config/registry files from
   `~/.kern` while preserving unrelated files.

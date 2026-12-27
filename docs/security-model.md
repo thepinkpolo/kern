@@ -120,11 +120,16 @@ confirm <id>`) upgrades it to `user_confirmed`.
   derived from the database.
 - `~/.kern/registry.json` stores project paths/names only. It is an index; no
   transcripts or knowledge are copied there.
+- Kern reads local Claude Code transcripts to build the handoff. It stores the
+  last few requests, the last answer and file names, redacted, in
+  `.kern/state/kern.db`. Full copies of condensed logs (at most 50) stay in
+  `.kern/state/outputs/`; an output that contains a recognised secret is never
+  copied. Neither is committed or sent anywhere.
 - Retention settings (`retention.audit_days`, `usage_days`,
   `ended_sessions_days`) drive an explicit `kern audit prune` command. Nothing
   is deleted in the background.
-- `kern uninstall` is previewable and requires `--yes`; it removes `.kern/`
-  and the registry entry. `--purge-home` additionally removes only recognized
+- `kern uninstall` is previewable and requires `--yes`; it removes `.kern/`,
+  Kern's hooks and MCP entry, and the registry entry. `--purge-home` additionally removes only recognized
   Kern files (`config.toml`, `registry.json`, registry temp/lock entries) from
   `KERN_HOME` and never recursively deletes the directory; unrelated files are
   listed and preserved. `kern init` does not create `~/.kern/config.toml` as a

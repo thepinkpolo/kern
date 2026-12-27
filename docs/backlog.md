@@ -11,7 +11,8 @@
 > model sessions. Automated and agent-run verification must use mocks,
 > fixtures, simulations and local deterministic checks. Live model-session
 > checks are explicitly *pending* and performed only by the maintainer during
-> normal use. See [testing-policy.md](testing-policy.md).
+> normal use. See [testing-policy.md](testing-policy.md),
+> which was amended on 2026-12-27 to allow small measured runs.
 
 ## Product principles (recorded 2026-12-18)
 
@@ -135,6 +136,19 @@
   OpenCode live MCP call, T3 MCP host injection. Marked pending until the
   maintainer records results during normal use; never automated with model
   calls.
+
+## v0.3.0 token efficiency work (2026-12-27)
+
+- [x] Silent-by-default hooks, code hints, session handoff, log condensing,
+  explicit capture, measured usage per session, reversible integration.
+- [x] A/B benchmark with deterministic grading and confidence intervals.
+- [ ] P1 Measure with larger models and in interactive sessions; so far only a
+  small model at low effort was measured.
+- [ ] P1 Log condensing showed no clear saving in the `log` scenario; find out
+  which real outputs it should cover, or simplify it.
+- [ ] P2 Recognise .NET file writes in PowerShell commands.
+- [ ] P2 `git push --help` asks for approval although it is harmless.
+- [ ] P2 Native adapters for Codex and OpenCode.
 
 ## v0.2.0 production-readiness work (2026-12-20)
 

@@ -34,6 +34,12 @@ live in [Backlog](/backlog).
   native adapters beyond Claude Code, automatic transcript-based usage readers
   and additional benchmarks.
 
+## v0.3.0 — Fewer tokens in real sessions (unreleased)
+
+- Hints instead of padded prompts, session handoff, condensed logs, measured
+  usage per session, reversible integration and an A/B benchmark. See the
+  [benchmarks](benchmarks.md) for what was measured and what was not.
+
 ## v0.2.0 — Production-readiness pass (2026-12-20, complete)
 
 - Automatic incremental refresh from hooks/MCP (no daemon) with configurable
@@ -61,8 +67,7 @@ live in [Backlog](/backlog).
 
 ## Phase 4 — Efficiency and Continuity
 
-- Automatic harness transcript token readers (explicit CLI/MCP measured usage
-  ingestion and recovery/quality gates shipped in v0.2.0).
+- Transcript token readers for harnesses other than Claude Code.
 - Overhead reporting and broader multi-platform/multi-harness benchmarks with
   published methodology.
 - Checkpoint retention and diff views.

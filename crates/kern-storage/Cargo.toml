@@ -9,7 +9,7 @@ authors.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-kern-core = { path = "../kern-core", version = "0.2.0" }
+kern-core = { path = "../kern-core", version = "0.3.0" }
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true

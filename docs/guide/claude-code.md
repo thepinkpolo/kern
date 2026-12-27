@@ -7,37 +7,31 @@ official documentation (2026-12-18):
 - MCP: `https://code.claude.com/docs/en/mcp`
 - Memory: `https://code.claude.com/docs/en/memory`
 
-`kern-adapter-claude-code` has 19 unit tests plus 4 documented fixture
-contract tests (`tests/contract_fixtures.rs`) for hook payload normalization,
-schema-drift degradation, output shapes and command detection, and the CLI
-integration suite drives `kern hook claude-code` as a subprocess. **Live
-verification (2026-12-18):** the MCP server was added as a local MCP server via
-the real Claude Code 2.1.352 CLI in an isolated config directory and
-`claude mcp list` reported `kern ... ✔ Connected`. `runtime_tested` remains
-`false` in the capability registry because live hook execution inside a real
-Claude Code session (model-driven tool calls through `PreToolUse`) has not been
-recorded yet; see the backlog. Automated tests use fixtures/mocks only and make
-no model or API requests.
+Hook payloads and responses are covered by fixture, contract and subprocess
+tests. The hooks also ran in real non-interactive Claude Code sessions during
+the measurements in [benchmarks](../benchmarks.md).
 
 ## What Kern uses
 
 | Claude Code event | Kern behaviour |
 | --- | --- |
-| `PreToolUse` | Normalizes the tool input, maps shell/write/delete/deploy tools to a policy action, evaluates deterministic policy, records an audit entry, and returns `permissionDecision` `deny` or `ask` when a rule matches. Safe actions produce no output (Claude Code's own permission flow continues). |
-| `SessionStart` | Registers/touches a session and returns a budgeted context pack (critical rules + relevant knowledge) as `additionalContext`. |
-| `UserPromptSubmit` | Builds a task-relevant context pack for the prompt and returns it as `additionalContext`. |
-| `PostToolUse` | Accepted for observability but does not store successful tool calls or claim to block/undo the tool. |
-| `PostToolUseFailure` | Redacts the command/output, records a normalized failure signature and returns `systemMessage` feedback when the same failure has occurred before. |
-| `PreCompact` | Audit-only; no stdout response. |
-| `Stop` | Audit-only; triggers a throttled automatic index refresh when `automation.auto_refresh` is enabled. |
-| `SessionEnd` | Forces an automatic refresh, ends the Kern session and updates audit/last-seen state. |
+| `SessionStart` | Refreshes the index, adopts a fresh clone that carries `.kern/`, and adds recorded rules and decisions plus a short handoff from the previous session. |
+| `UserPromptSubmit` | Adds recorded knowledge that matches the prompt (once per session) and up to three likely definitions. Adds nothing when nothing matches. Stores prompts that start with `kern rule:`, `kern decision:` or `kern remember:`. |
+| `PreToolUse` | Checks shell commands, writes and deletes against the policy and returns `deny` or `ask`. Allowed calls produce no output. |
+| `PostToolUse` | Replaces a long, successful build, test or install output with a version that omits recognised routine lines. The full log stays in `.kern/state/outputs/`. |
+| `PostToolUseFailure` | Records a redacted failure signature and tells the agent when the same failure happened before. |
+| `Stop`, `SessionEnd` | Refresh the index and save the redacted state that the next session's handoff uses. `Stop` tells the user when the context passes 150,000 tokens. |
 
-`SessionStart` forces an automatic incremental refresh before building context;
-`UserPromptSubmit` and `Stop` refresh when `automation.refresh_interval_seconds`
-has elapsed. Refresh errors are fail-open and logged to stderr. `PostToolUse`
-does not claim to undo a tool call; only `PreToolUse` blocking is claimed.
+Every hook fails open: an error is written to stderr and the session goes on.
+The one exception by design is a policy decision, which needs no database.
 
-Kern never claims `PostToolUse` can undo a tool call.
+### What is kept back
+
+- Recorded knowledge is sent once per session, not with every prompt.
+- Search hints are dropped when no definition clearly stands out.
+- A log keeps every line Kern does not recognise as routine. Commands that print
+  content (`cat`, `git diff`, `--help`) and outputs that contain a secret are
+  never changed.
 
 ## Manual setup
 
@@ -57,40 +51,8 @@ Kern never claims `PostToolUse` can undo a tool call.
 3. Merge the `hooks` fragment into `.claude/settings.json` (project, shared)
    or `.claude/settings.local.json` (personal, not committed), or run
    `kern integrate claude-code --yes` to merge safely with backups, atomic
-   writes, rollback and conflict reporting. The generated hooks are: 
-
-   ```json
-   {
-     "hooks": {
-       "PreToolUse": [
-         {
-           "matcher": "*",
-           "hooks": [
-             { "type": "command", "command": "kern hook claude-code", "timeout": 10 }
-           ]
-         }
-       ],
-       "SessionStart": [
-         { "hooks": [{ "type": "command", "command": "kern hook claude-code", "timeout": 10 }] }
-       ],
-       "UserPromptSubmit": [
-         { "hooks": [{ "type": "command", "command": "kern hook claude-code", "timeout": 10 }] }
-       ],
-       "PostToolUse": [
-         { "hooks": [{ "type": "command", "command": "kern hook claude-code", "timeout": 10 }] }
-       ],
-       "PostToolUseFailure": [
-         { "hooks": [{ "type": "command", "command": "kern hook claude-code", "timeout": 10 }] }
-       ],
-       "Stop": [
-         { "hooks": [{ "type": "command", "command": "kern hook claude-code", "timeout": 10 }] }
-       ],
-       "SessionEnd": [
-         { "hooks": [{ "type": "command", "command": "kern hook claude-code", "timeout": 10 }] }
-       ]
-     }
-   }
-   ```
+   writes, rollback and conflict reporting. `--print` shows the exact hooks. To take
+   everything out again, run `kern integrate claude-code --remove`.
 
 4. Add Kern as an MCP server in `.mcp.json`:
 
@@ -143,12 +105,10 @@ your environment requires it.
   shell parser.
 - Only explicitly configured Claude Code hooks enforce policy. The MCP server
   alone cannot block tool calls.
-- Hook payloads are treated as event data. Kern does not read Claude Code
-  transcripts in v0.2.0 (`~/.claude/projects/...jsonl` format is documented as
-  internal and unstable); measured usage can be reported explicitly via
-  `kern usage record` or MCP `kern_record_usage` by a wrapper.
-- A live hook execution session (model-driven tool calls) is still pending;
-  fixture, contract, subprocess, timeout and fail-open behavior are covered by
-  deterministic tests only. No automated test starts a model session.
+- The handoff and `kern usage sessions` read Claude Code's local transcript
+  files. Their format is internal to Claude Code and may change; Kern then skips
+  what it cannot read.
+- A PowerShell command that writes through .NET directly
+  (`[IO.File]::WriteAllText(...)`) is not recognised by the guard.
 - Project `.claude/settings.json` hooks may require review/trust depending on
   Claude Code's current security settings.

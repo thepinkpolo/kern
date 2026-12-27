@@ -461,7 +461,7 @@ dependencies = [
 
 [[package]]
 name = "kern-adapter-claude-code"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "insta",
  "kern-core",
@@ -474,7 +474,7 @@ dependencies = [
 
 [[package]]
 name = "kern-audit"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "kern-core",
  "kern-storage",
@@ -484,7 +484,7 @@ dependencies = [
 
 [[package]]
 name = "kern-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "kern-adapter-claude-code",
@@ -507,7 +507,7 @@ dependencies = [
 
 [[package]]
 name = "kern-context"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "kern-core",
  "kern-project",
@@ -520,7 +520,7 @@ dependencies = [
 
 [[package]]
 name = "kern-coordination"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "kern-core",
  "kern-storage",
@@ -531,7 +531,7 @@ dependencies = [
 
 [[package]]
 name = "kern-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "directories",
@@ -549,7 +549,7 @@ dependencies = [
 
 [[package]]
 name = "kern-doctor"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "kern-adapter-claude-code",
  "kern-core",
@@ -566,7 +566,7 @@ dependencies = [
 
 [[package]]
 name = "kern-mcp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "kern-context",
  "kern-coordination",
@@ -582,7 +582,7 @@ dependencies = [
 
 [[package]]
 name = "kern-policy"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "globset",
  "kern-core",
@@ -593,7 +593,7 @@ dependencies = [
 
 [[package]]
 name = "kern-project"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "globset",
  "hex",
@@ -611,7 +611,7 @@ dependencies = [
 
 [[package]]
 name = "kern-protocol"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "insta",
  "kern-core",
@@ -622,7 +622,7 @@ dependencies = [
 
 [[package]]
 name = "kern-sdk"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "kern-core",
  "serde",
@@ -633,7 +633,7 @@ dependencies = [
 
 [[package]]
 name = "kern-security"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "kern-core",
  "regex",
@@ -643,7 +643,7 @@ dependencies = [
 
 [[package]]
 name = "kern-storage"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "kern-core",
  "rusqlite",

@@ -209,17 +209,17 @@ command = "cargo test --workspace --all-targets"
 
 ```bash
 kern uninstall                 # preview only
-kern uninstall --yes           # removes .kern/ and the registry entry
+kern uninstall --yes           # removes .kern/, the registry entry, hooks and MCP entry
 kern uninstall --yes --purge-home  # also removes recognized Kern files in ~/.kern
 ```
 
 Application source files are never touched. `--purge-home` removes only
 recognized Kern files (`config.toml`, `registry.json`, temp/lock entries) and
 preserves any unrelated files in `KERN_HOME`; the directory is removed only if
-empty. Generated exports, checkpoints, backups and state in `.kern/` are removed
-with `.kern/`; copy anything you want to keep first. Harness configs merged by
-`kern integrate` are not modified by `uninstall` (remove those hook/MCP entries
-manually if desired; backups are under `.kern/backups/`).
+empty. Generated exports, checkpoints and state in `.kern/` are removed with
+`.kern/`; copy anything you want to keep first. Kern's hooks and MCP entry are
+removed from the harness settings, your own entries stay, and integration
+backups move to `KERN_HOME/backups`.
 
 ## Isolated experiments
 

@@ -1,11 +1,18 @@
 # Testing and Verification Policy
 
+> **Amendment, 2026-12-27.** The maintainer allows measured runs with small
+> models (Haiku, or an equivalent) at the lowest effort, in modest numbers and
+> started by hand. They exist to test the claim that Kern saves tokens without
+> lowering quality; see [benchmarks/ab](https://github.com/thepinkpolo/kern/tree/main/benchmarks/ab).
+> CI and the automated test suite still make no model requests, and large
+> models are never used for tests.
+
 > Effective 2026-12-18 for all Kern development, CI, audits and agent-run
 > verification.
 
 ## Hard constraints
 
-- **No real AI model or provider requests.** Do not send prompts to Claude,
+- **No real AI model or provider requests**, except the runs described above. Do not send prompts to Claude,
   Codex, Gemini, OpenAI, Anthropic, or any other model/API endpoint from
   development or test automation.
 - **No consumption of subscriptions, API credits, tokens or usage limits.**
@@ -45,8 +52,9 @@ invoking an MCP tool). These are:
 
 ## Current pending live checks
 
-1. Claude Code live hook session: observe `PreToolUse` deny/ask/allow, context
-   injection on `SessionStart`/`UserPromptSubmit`, repeated-failure feedback.
+1. Claude Code interactive session: approval prompts (`ask`) and the context
+   size notice. Hook context, code hints, handoff and log condensing ran in real
+   non-interactive sessions during the 2026-12-27 measurements.
 2. Codex live MCP tool invocation (config parsing is already checked locally).
 3. OpenCode live MCP tool invocation.
 4. T3 Code MCP host injection into a provider session.

@@ -142,7 +142,8 @@ Rules:
   and the throttled automatic-refresh timestamp.
 
 Migrations use `PRAGMA user_version` (v2 marks legacy reconstruction-derived
-knowledge with an explicit `owner = 'kern'`; v3 adds `check_runs`). A database
+knowledge with an explicit `owner = 'kern'`; v3 adds `check_runs`; v4 adds `symbols`,
+`session_injections` and `session_state`). A database
 newer than the binary is rejected with a clear error instead of being modified.
 WAL mode is configured after the 5-second busy timeout so concurrent processes
 wait instead of failing; multi-step writes use immediate transactions or
@@ -238,7 +239,7 @@ Generated text passes through the redactor as defense in depth.
    includes verbose attribution lines for a small knowledge base. Inefficiency
    is reported rather than clamped. `measured_tokens` is only populated when a
    harness integration or wrapper reports real usage via `kern usage record` or
-   MCP `kern_record_usage`; automatic transcript extraction is not implemented.
+   MCP `kern_record_usage`; `kern usage sessions` reads local Claude Code transcripts on request.
 
 Session recovery (`build_recovery_pack`) combines redacted session metadata,
 recent handoff messages, owned open tasks, unresolved failure signatures and a
@@ -380,7 +381,7 @@ were evaluated and deferred; see [dependency-evaluation.md](dependency-evaluatio
 - Hook enforcement is fully tested for the Claude Code adapter's JSON mapping
   and documented fixtures; a live model-driven session smoke test remains
   pending maintainer verification.
-- Only the Claude Code hook adapter translates events in v0.2.0; other harness
+- Only the Claude Code hook adapter translates events in v0.3.0; other harness
   manifests document verified capabilities and configuration paths for upcoming
   adapters.
 - No watcher daemon: refresh is automatic only when configured hooks or the MCP

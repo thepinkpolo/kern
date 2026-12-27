@@ -3,6 +3,55 @@
 All notable changes to Kern are documented in this file. The project follows a
 phase-based roadmap; versions are pre-1.0.
 
+## [0.3.0] — Fewer tokens in real sessions (unreleased)
+
+### Changed
+
+- **Prompts are no longer padded.** v0.2.0 added up to 12 KB to every prompt.
+  Kern now injects only knowledge someone recorded, once per session, and is
+  silent when it has nothing relevant to say. The MCP instructions no longer
+  tell the agent to call `kern_context` before every task.
+- **Failure feedback** uses `additionalContext`, so the agent sees it
+  (`systemMessage` is shown only to the user).
+- **Hooks are bounded.** The index refresh works in committed batches inside a
+  time budget that includes file reading, and continues at the next event.
+  Hooks wait at most about a second for a locked database.
+- **Approval by default** for `git clean -f` and `git reset --hard`.
+
+### Added
+
+- **Code hints:** a local symbol index (schema v4) points a prompt at up to
+  three likely definitions, or stays silent. `kern locate` runs the same search.
+- **Handoff:** after `/clear` or in a new session, the agent gets a short,
+  redacted summary of the previous session's requests, answer and files.
+- **Log condensing:** long successful build, test and install outputs lose only
+  recognised routine lines. Every other line is kept and the full log is saved
+  under `.kern/state/outputs/`. Outputs that contain a secret are left alone.
+- **Explicit capture:** `kern rule: ...`, `kern decision: ...` and
+  `kern remember: ...` (also `kural`, `karar`, `hatırla`) store a prompt as
+  project knowledge. Nothing is guessed from ordinary prompts.
+- **`kern usage sessions`** reads local Claude Code transcripts and reports
+  measured tokens per session. Conversation text is not stored by it.
+- **Context size notice:** the user, not the agent, is told when a session's
+  context passes 150,000 tokens.
+- **`kern integrate claude-code --remove`** and `kern uninstall
+  --keep-integration`. Uninstall now removes Kern's hooks and MCP entry and
+  moves backups to `KERN_HOME/backups` instead of deleting them.
+- **Clones work without setup:** a clone whose repository carries `.kern/` is
+  adopted at the first session.
+- **A/B benchmark** (`benchmarks/ab/`) that runs the same tasks with and without
+  Kern, grades them deterministically and reports confidence intervals.
+
+### Fixed
+
+- PowerShell commands were not guarded; shell redirections and copies could
+  write to protected files.
+- A locked or damaged database could switch the guard off. Policy is now
+  evaluated before the database is opened.
+- Integration keeps a byte order mark, line endings, indentation, higher
+  timeouts and symlinked settings, and never edits a user's composite command.
+- `.kern/` no longer shows up in ripgrep-based searches.
+
 ## [0.2.0] — Production-readiness: automation, coexistence, recovery and quality gates (2026-12-20)
 
 ### Added
