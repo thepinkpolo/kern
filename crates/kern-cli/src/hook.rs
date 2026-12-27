@@ -510,6 +510,8 @@ const MAX_CODE_HINTS: usize = 3;
 /// Saved full logs kept under `.kern/state/outputs/`.
 const MAX_SAVED_OUTPUTS: usize = 50;
 /// A new session only picks up where a recent one ended.
+/// About 600 tokens, sent once per session.
+const HANDOFF_MAX_CHARS: usize = 2_400;
 const HANDOFF_MAX_AGE_SECONDS: i64 = 3 * 24 * 3600;
 
 fn record_injection(store: &Store, session_id: &str, operation: &str, text: &str) -> Result<()> {
@@ -556,6 +558,7 @@ fn update_transcript_state(
     for text in transcript
         .recent_prompts
         .iter_mut()
+        .chain(&mut transcript.instructions)
         .chain(&mut transcript.last_assistant_text)
     {
         *text = redactor.redact(text).text;
@@ -564,8 +567,8 @@ fn update_transcript_state(
     store.set_session_state(session_id, &state)
 }
 
-/// Facts about the most recently ended session. After `/clear` the same person
-/// is continuing, so the summary may be longer.
+/// Facts about the most recently ended session: what the user asked for, how
+/// they want the work done, what changed and the last reply.
 fn previous_handoff(
     store: &Store,
     project: &ProjectPaths,
@@ -573,11 +576,9 @@ fn previous_handoff(
     session_id: &str,
     source: &str,
 ) -> Result<Option<String>> {
-    let max_chars = match source {
-        "clear" => 1_500,
-        "startup" => 800,
-        _ => return Ok(None),
-    };
+    if !matches!(source, "clear" | "startup") {
+        return Ok(None);
+    }
     let oldest = kern_core::ids::timestamp_after_seconds(-HANDOFF_MAX_AGE_SECONDS);
     for (id, state, updated_at) in store.recent_session_states(10)? {
         // `/clear` may keep the session id; any other start of the same session
@@ -595,7 +596,7 @@ fn previous_handoff(
         }
         let transcript: TranscriptState =
             serde_json::from_value(state["transcript"].clone()).unwrap_or_default();
-        if let Some(text) = build_handoff(&transcript, &project.root, max_chars) {
+        if let Some(text) = build_handoff(&transcript, &project.root, HANDOFF_MAX_CHARS) {
             return Ok(Some(redactor.redact(&text).text));
         }
     }

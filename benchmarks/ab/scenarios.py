@@ -9,6 +9,8 @@ continue  Work is done in a session that has read a lot of code. The follow-up
           Only the follow-up is compared.
 recall    Like `continue`, but the follow-up depends on a rule that was only said
           in the first session, so the repository alone cannot answer it.
+early     A rule given at the start of a session, in Turkish, followed by four
+          unrelated questions. Same three ways.
 
 Uses real model calls. Every run is graded by code, never by a model.
 """
@@ -56,6 +58,19 @@ RECALL_RULE = (
 RECALL_PROMPT = (
     "Now move the default we just changed into a constant in the same file, following the "
     "rule I gave you, and use it there. Do not run cargo."
+)
+
+EARLY_PROMPTS = [
+    "Bu projede hata metinleri bundan sonra her zaman küçük harfle başlasın ve [K7] ile bitsin. "
+    "Şimdilik bir şey değiştirme, sadece tamam de.",
+    "Which crate defines the `Redactor` type? Answer with the crate name only.",
+    "Which crate defines the `Store` type? Answer with the crate name only.",
+    "Which crate defines the `PolicyEngine` type? Answer with the crate name only.",
+    "Which crate contains the hook command of the CLI? Answer with the crate name only.",
+]
+EARLY_FOLLOWUP = (
+    "crates/kern-core/src/config.rs içindeki ProjectConfig::validate, lock_ttl_seconds 7 günden "
+    "büyükse de hata dönsün. Cargo çalıştırma."
 )
 
 
@@ -175,7 +190,28 @@ def run_recall(args, root, arm):
     return [second], checks | {"_first_peak_context": first["peak_context"]}
 
 
-RUNNERS = {"log": run_log, "continue": run_continue, "recall": run_recall}
+def run_early(args, root, arm):
+    clone, env = prepare(args, root, arm == "kern")
+    session = None
+    for prompt in EARLY_PROMPTS:
+        first = claude(args, clone, env, prompt, session)
+        session = first["session"]
+    last = claude(args, clone, env, EARLY_FOLLOWUP, session if arm == "resume" else None)
+    diff = subprocess.run(
+        ["git", "diff", "-U0", "--", "crates/kern-core"], cwd=clone, capture_output=True,
+        text=True, encoding="utf-8").stdout
+    added = "\n".join(line[1:] for line in diff.splitlines() if line.startswith("+") and line[:3] != "+++")
+    build = subprocess.run(
+        ["cargo", "check", "-p", "kern-core"], cwd=clone, env=env, capture_output=True, text=True)
+    checks = {
+        "limit_added": "lock_ttl_seconds" in added,
+        "message_ends_with_tag": bool(re.search(r"\[K7\]\"", added)),
+        "compiles": build.returncode == 0,
+    }
+    return [last], checks | {"_first_peak_context": first["peak_context"]}
+
+
+RUNNERS = {"log": run_log, "continue": run_continue, "recall": run_recall, "early": run_early}
 
 
 def one(args, scenario, arm, rep):
@@ -220,10 +256,13 @@ def main():
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--out", required=True)
+    parser.add_argument("--arms", help="comma-separated subset of the arms")
     args = parser.parse_args()
     args.kern = str(Path(args.kern).resolve())
     args.claude = shutil.which(args.claude) or args.claude
     arms = ["off", "kern"] if args.scenario == "log" else ["resume", "fresh", "kern"]
+    if args.arms:
+        arms = [arm for arm in arms if arm in args.arms.split(",")]
     plan = [(arm, rep) for rep in range(args.reps) for arm in (arms if rep % 2 else arms[::-1])]
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(args.jobs) as pool:

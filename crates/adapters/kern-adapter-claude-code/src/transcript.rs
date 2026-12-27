@@ -22,8 +22,34 @@ use serde_json::{Map, Value};
 const MAX_TRACKED_MESSAGE_IDS: usize = 20_000;
 /// Maximum number of recent user prompts kept in the state.
 const MAX_RECENT_PROMPTS: usize = 4;
-/// Character limit for each stored prompt.
-const PROMPT_MAX_CHARS: usize = 300;
+/// Character limit for each stored prompt. A longer one keeps its start and its
+/// end, where the actual request or a condition often stands.
+const PROMPT_MAX_CHARS: usize = 600;
+/// Characters kept from the end of a prompt that is over the limit.
+const PROMPT_TAIL_CHARS: usize = 250;
+/// Maximum number of standing instructions kept in the state.
+const MAX_INSTRUCTIONS: usize = 5;
+/// Longer sentences and prompts are pasted material rather than instructions.
+const INSTRUCTION_MAX_CHARS: usize = 200;
+const INSTRUCTION_PROMPT_MAX_CHARS: usize = 4000;
+/// Words that make a sentence hold beyond the request it was said in.
+const INSTRUCTION_MARKERS: &[&str] = &[
+    "from now on",
+    "for later",
+    "going forward",
+    "always",
+    "never",
+    "remember that",
+    "keep in mind",
+    "bundan sonra",
+    "bundan böyle",
+    "her zaman",
+    "daima",
+    "asla",
+    "hiçbir zaman",
+    "unutma",
+    "aklında",
+];
 /// Maximum number of edited file paths kept in the state.
 const MAX_EDITED_FILES: usize = 20;
 /// Character limit for the last assistant text kept in the state.
@@ -105,8 +131,10 @@ pub struct TranscriptState {
     pub peak_context_tokens: u64,
     /// Number of requests per model.
     pub models: BTreeMap<String, u64>,
-    /// Last few real user prompts, newest last, each at most 300 chars.
+    /// Last few real user prompts, newest last, each at most 600 chars.
     pub recent_prompts: Vec<String>,
+    /// Sentences in which the user said how to work from then on, oldest first.
+    pub instructions: Vec<String>,
     /// Recently edited files, most recent last, unique, at most 20.
     pub edited_files: Vec<String>,
     /// Last non-empty assistant text, at most 700 chars.
@@ -267,7 +295,13 @@ impl TranscriptState {
         {
             return;
         }
-        let prompt = truncate_chars(&prompt, PROMPT_MAX_CHARS);
+        for sentence in standing_instructions(&cleaned) {
+            self.instructions.retain(|known| known != &sentence);
+            self.instructions.push(sentence);
+        }
+        let excess = self.instructions.len().saturating_sub(MAX_INSTRUCTIONS);
+        self.instructions.drain(..excess);
+        let prompt = shorten_middle(&prompt, PROMPT_MAX_CHARS, PROMPT_TAIL_CHARS);
         self.recent_prompts.push(prompt);
         while self.recent_prompts.len() > MAX_RECENT_PROMPTS {
             self.recent_prompts.remove(0);
@@ -433,6 +467,13 @@ pub fn build_handoff(
     }
 
     let mut text = String::from("Previous session (facts from its transcript; may be outdated):");
+    for instruction in &state.instructions {
+        // Already readable in full in one of the requests below.
+        if !prompts.iter().any(|prompt| prompt.contains(instruction)) {
+            text.push_str("\n- User said earlier: ");
+            text.push_str(&single_line(instruction));
+        }
+    }
     for prompt in prompts {
         text.push_str("\n- Asked: ");
         text.push_str(&prompt);
@@ -564,6 +605,56 @@ fn strip_system_reminders(text: &str) -> String {
 /// Collapse all whitespace to single spaces and trim.
 fn single_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Sentences of a prompt that carry an instruction marker as whole words.
+fn standing_instructions(prompt: &str) -> Vec<String> {
+    if prompt.chars().count() > INSTRUCTION_PROMPT_MAX_CHARS {
+        return Vec::new();
+    }
+    prompt
+        .lines()
+        .flat_map(|line| line.split_inclusive(['.', '!', '?', ';']))
+        .fold(Vec::<String>::new(), |mut sentences, part| {
+            // `a.rs` and `v1.2` are not sentence ends.
+            match sentences.last_mut() {
+                Some(last) if last.ends_with('.') && !part.starts_with(char::is_whitespace) => {
+                    last.push_str(part);
+                }
+                _ => sentences.push(part.to_string()),
+            }
+            sentences
+        })
+        .into_iter()
+        .map(|sentence| single_line(&sentence))
+        .filter(|sentence| {
+            if sentence.ends_with('?') || sentence.chars().count() > INSTRUCTION_MAX_CHARS {
+                return false;
+            }
+            let words: String = sentence
+                .to_lowercase()
+                .chars()
+                .map(|ch| if ch.is_alphanumeric() { ch } else { ' ' })
+                .collect();
+            let words = format!(" {} ", single_line(&words));
+            INSTRUCTION_MARKERS
+                .iter()
+                .any(|marker| words.contains(&format!(" {marker} ")))
+        })
+        .collect()
+}
+
+/// Keep the start and the end of a text that is over `max_chars`.
+fn shorten_middle(text: &str, max_chars: usize, tail_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_string();
+    }
+    let tail: String = text.chars().skip(count - tail_chars).collect();
+    format!(
+        "{} … {tail}",
+        truncate_chars(text, max_chars - tail_chars - 3)
+    )
 }
 
 /// Truncate to at most `max_chars` characters, never splitting UTF-8.
@@ -876,16 +967,16 @@ mod tests {
     }
 
     #[test]
-    fn recent_prompts_keep_last_four_truncated_to_300_chars() {
-        let long = "ş".repeat(350);
+    fn recent_prompts_keep_last_four_with_start_and_end() {
+        let long = format!("{}END", "ş".repeat(900));
         let lines: Vec<String> = [long.as_str(), "p2", "p3", "p4"]
             .into_iter()
             .map(user_line)
             .collect();
         let (mut state, _, _) = parse(&lines);
         assert_eq!(state.recent_prompts.len(), 4);
-        assert_eq!(state.recent_prompts[0].chars().count(), 300);
-        assert!(state.recent_prompts[0].chars().all(|ch| ch == 'ş'));
+        assert_eq!(state.recent_prompts[0].chars().count(), 600);
+        assert!(state.recent_prompts[0].ends_with("END"));
         assert_eq!(&state.recent_prompts[1..], &["p2", "p3", "p4"]);
         state.last_assistant_text = Some("done".into());
         let handoff = build_handoff(&state, Path::new("C:/proj"), 1000).unwrap();
@@ -999,6 +1090,35 @@ mod tests {
         let stored = state.last_assistant_text.unwrap();
         assert_eq!(stored.chars().count(), 700);
         assert!(stored.chars().all(|ch| ch == 'ğ'));
+    }
+
+    #[test]
+    fn standing_instructions_outlive_the_last_prompts() {
+        let lines: Vec<String> = [
+            "Fix a.rs first. From now on, name test files spec_x.rs. Thanks!",
+            "Bundan sonra yorumları Türkçe yaz; testleri çalıştır.",
+            "why does this never finish?",
+            "p4",
+            "p5",
+            "p6",
+            "p7",
+        ]
+        .into_iter()
+        .map(user_line)
+        .collect();
+        let (mut state, _, _) = parse(&lines);
+        assert_eq!(
+            state.instructions,
+            vec![
+                "From now on, name test files spec_x.rs.",
+                "Bundan sonra yorumları Türkçe yaz;"
+            ]
+        );
+        state.last_assistant_text = Some("done".into());
+        let handoff = build_handoff(&state, Path::new("C:/proj"), 2000).unwrap();
+        assert!(handoff.contains("- User said earlier: From now on, name test files spec_x.rs."));
+        // Pasted material is not searched for instructions.
+        assert!(standing_instructions(&"You must always obey. ".repeat(300)).is_empty());
     }
 
     #[test]
