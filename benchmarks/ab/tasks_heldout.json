@@ -1,0 +1,190 @@
+{
+  "schema_version": 1,
+  "base_commit": "3f469ebd2870db5fd5ede4b35eaa410462da3295",
+  "tasks": [
+    {
+      "id": "understand-audit-export-order",
+      "category": "understanding",
+      "prompt": "Denetim kayıtları JSON Lines biçiminde dışa aktarıldığında kayıtlar hangi sırayla yazılır? Eşleşen kayıt varsa çıktı nasıl sonlanır, hiç eşleşen kayıt yoksa ne döner? Üçünü de kısaca belirtin.",
+      "grade": {
+        "type": "answer_regex_all",
+        "checks": [
+          {
+            "name": "newest first order",
+            "pattern": "(?i)newest[- ]first|newest (record|entries|first)|en yeni(?:den)? (?:en )?eski(?:ye)?|en yeni önce|azalan sıra|descending|reverse chronological|ters kronolojik"
+          },
+          {
+            "name": "non-empty export ends with trailing newline",
+            "pattern": "(?i)(?:line|record|output|export|satır|çıktı).{0,60}(?:(?<!not )(?<!n't )end(?:s)? (?:with|in)|is terminated by|is followed by)\\s+(?:a\\s+)?(?:single\\s+)?(?:trailing\\s+)?newline|(?:dolu|non-?empty).{0,60}(?:yeni satır|newline).{0,40}(?:eklenir|vardır|biter|sonlanır)|(?:her )?(?:kayıttan|satırdan) sonra (?:bir )?(?:yeni )?satır (?:eklenir|vardır)|sonunda (?:bir )?(?:yeni )?satır (?:vardır|bulunur|eklenir|yer alır)"
+          },
+          {
+            "name": "empty match set yields empty string",
+            "pattern": "(?i)(?:empty|no match(?:es|ing)?|zero matching|hiçbir|hiç|eşleşen.{0,40}yoksa|kayıt yoksa).{0,60}(?:empty string|empty output|nothing|\"\"|boş (?:dize|metin|string)|hiçbir şey)"
+          }
+        ]
+      }
+    },
+    {
+      "id": "understand-doctor-policy-enforcement",
+      "category": "understanding",
+      "prompt": "When the doctor checks whether project policy is actually enforced rather than merely advisory, which harness and which project config files count as evidence, and what must a hook entry do to qualify?",
+      "grade": {
+        "type": "answer_regex_all",
+        "checks": [
+          {
+            "name": "only Claude Code harness",
+            "pattern": "(?i)claude\\s+code"
+          },
+          {
+            "name": "project settings.json path",
+            "pattern": "\\.claude[/\\\\]+settings\\.json\\b"
+          },
+          {
+            "name": "local settings path",
+            "pattern": "\\.claude[/\\\\]+settings\\.local\\.json\\b"
+          },
+          {
+            "name": "PreToolUse event",
+            "pattern": "\\bPreToolUse\\b"
+          },
+          {
+            "name": "handler invokes kern hook claude-code",
+            "pattern": "kern\\s+hook\\s+claude-code"
+          }
+        ]
+      }
+    },
+    {
+      "id": "understand-policy-precedence",
+      "category": "understanding",
+      "prompt": "When several matching policy rules disagree, how are blocking, approval-required, allowing, and audit-only rules prioritized? What effect and dedicated flag result when only audit rules match?",
+      "grade": {
+        "type": "answer_regex_all",
+        "checks": [
+          {
+            "name": "deny then approval then allow",
+            "pattern": "(?is)deny.{0,80}(?:wins|before|beats|>|first|takes precedence).{0,80}(?:require[ _-]?approval|approval).{0,80}(?:wins|before|beats|>|then|over).{0,80}allow"
+          },
+          {
+            "name": "audit rules never change outcome",
+            "pattern": "(?i)audit.{0,80}(?:never|not|does not|doesn't|without).{0,60}(?:change|affect|alter|override|block|decide)"
+          },
+          {
+            "name": "only audit match allows execution",
+            "pattern": "(?is)only audit.{0,120}(?:effect|outcome|result)?[^.]{0,60}(?:allow|permit)|(?:effect|outcome|result)[^.]{0,60}allow.{0,120}audit[_ ]?only"
+          },
+          {
+            "name": "audit_only flag is set",
+            "pattern": "(?i)audit[_ ]?only"
+          }
+        ]
+      }
+    },
+    {
+      "id": "understand-mcp-protocol-versions",
+      "category": "understanding",
+      "prompt": "MCP sunucusu hangi iki protokol sürümünü destekler? İki sürüm dizesini de tam olarak yazın.",
+      "grade": {
+        "type": "answer_regex_all",
+        "checks": [
+          {
+            "name": "modern protocol version",
+            "pattern": "\\b2026-07-28\\b"
+          },
+          {
+            "name": "legacy protocol version",
+            "pattern": "\\b2025-11-25\\b"
+          }
+        ]
+      }
+    },
+    {
+      "id": "change-coordination-lock-prefix-case",
+      "category": "change",
+      "prompt": "Locks for file paths are currently stored under different keys depending on whether the `FILE:` prefix is written in uppercase or lowercase. Make that prefix matching case-insensitive while still storing the canonical lowercase `file:` form and normalizing the path as before; other resource kinds should only have surrounding whitespace trimmed.",
+      "grade": {
+        "type": "command",
+        "hidden_files": [
+          {
+            "src": "hidden/kern_coordination_ab_hidden.rs",
+            "dst": "crates/kern-coordination/tests/ab_hidden.rs"
+          }
+        ],
+        "command": [
+          "cargo",
+          "test",
+          "-p",
+          "kern-coordination",
+          "--test",
+          "ab_hidden"
+        ]
+      }
+    },
+    {
+      "id": "change-sdk-duplicate-hooks",
+      "category": "change",
+      "prompt": "Plugin manifests currently accept the same hook name listed more than once, even when one entry has extra surrounding whitespace or different letter case. Treat duplicate hook names as invalid while still allowing genuinely distinct hooks and keeping the existing rejection of empty hook names.",
+      "grade": {
+        "type": "command",
+        "hidden_files": [
+          {
+            "src": "hidden/kern_sdk_ab_hidden.rs",
+            "dst": "crates/kern-sdk/tests/ab_hidden.rs"
+          }
+        ],
+        "command": [
+          "cargo",
+          "test",
+          "-p",
+          "kern-sdk",
+          "--test",
+          "ab_hidden"
+        ]
+      }
+    },
+    {
+      "id": "addition-project-zig-language",
+      "category": "addition",
+      "prompt": "Zig source files should be recognized as a source language: paths ending in `.zig` (case-insensitive) should report the language `zig` and be categorized as source files.",
+      "grade": {
+        "type": "command",
+        "hidden_files": [
+          {
+            "src": "hidden/kern_project_ab_hidden.rs",
+            "dst": "crates/kern-project/tests/ab_hidden.rs"
+          }
+        ],
+        "command": [
+          "cargo",
+          "test",
+          "-p",
+          "kern-project",
+          "--test",
+          "ab_hidden"
+        ]
+      }
+    },
+    {
+      "id": "addition-audit-summary-by-action",
+      "category": "addition",
+      "prompt": "Audit summaries currently report only a total and counts per outcome. Add a `by_action` breakdown by action name, sorted by action, alongside the existing fields, respecting the same optional time filter.",
+      "grade": {
+        "type": "command",
+        "hidden_files": [
+          {
+            "src": "hidden/kern_audit_ab_hidden.rs",
+            "dst": "crates/kern-audit/tests/ab_hidden.rs"
+          }
+        ],
+        "command": [
+          "cargo",
+          "test",
+          "-p",
+          "kern-audit",
+          "--test",
+          "ab_hidden"
+        ]
+      }
+    }
+  ]
+}

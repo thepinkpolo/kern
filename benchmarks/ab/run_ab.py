@@ -1433,6 +1433,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--effort", default="low", help="Effort level (default: low)")
     parser.add_argument("--reps", type=int, default=1, help="Repetitions per task (default: 1)")
     parser.add_argument("--tasks", default=None, help="Comma-separated task ids (default: all)")
+    parser.add_argument(
+        "--tasks-file",
+        default=str(DEFAULT_TASKS),
+        help="Task definition JSON file (default: benchmarks/ab/tasks.json)",
+    )
     parser.add_argument("--jobs", type=int, default=3, help="Parallel runs (default: 3)")
     parser.add_argument("--max-turns", type=int, default=30, help="Claude --max-turns (default: 30)")
     parser.add_argument("--out", default=str(DEFAULT_OUT), help="Output directory")
@@ -1478,7 +1483,7 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(str(err))
         kern_path = args.kern
 
-    tasks = load_tasks(DEFAULT_TASKS)
+    tasks = load_tasks(Path(args.tasks_file))
     if args.tasks and args.tasks.strip().lower() != "all":
         requested = [part.strip() for part in args.tasks.split(",") if part.strip()]
         known = {t["id"] for t in tasks}
