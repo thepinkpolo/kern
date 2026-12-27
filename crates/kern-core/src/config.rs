@@ -266,6 +266,9 @@ impl Default for PolicySection {
             ],
             approval_commands: vec![
                 "git push*".into(),
+                "git clean -*f*".into(),
+                "git clean --force*".into(),
+                "git reset --hard*".into(),
                 "deploy*".into(),
                 "npm publish*".into(),
                 "cargo publish*".into(),

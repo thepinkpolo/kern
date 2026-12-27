@@ -42,6 +42,9 @@ restricted_commands = [
 ]
 approval_commands = [
     "git push*",
+    "git clean -*f*",
+    "git clean --force*",
+    "git reset --hard*",
     "deploy*",
     "npm publish*",
     "cargo publish*",
