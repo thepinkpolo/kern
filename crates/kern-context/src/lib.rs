@@ -29,6 +29,10 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+pub mod locate;
+
+pub use locate::{locate_code, CodeHint};
+
 use kern_core::config::ProjectConfig;
 use kern_core::ids::{now_rfc3339, parse_timestamp, timestamp_days_ago};
 use kern_core::models::{
