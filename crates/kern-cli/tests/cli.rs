@@ -1710,28 +1710,33 @@ fn hook_runner_is_fail_open_and_refreshes_automatically_on_session_start() {
 #[test]
 fn locate_command_prints_precise_path_line_hints_and_empty_for_chatter() {
     let env = TestEnv::new();
+    fs::write(
+        env.project.join("src/billing.rs"),
+        "pub fn compute_total() -> i32 { 1 }\n",
+    )
+    .unwrap();
     env.init();
 
-    let hints = env.json(&["--json", "locate", "smoke test"]);
+    let hints = env.json(&["--json", "locate", "why is compute_total wrong"]);
     let list = hints.as_array().expect("locate returns a JSON array");
     assert!(!list.is_empty());
-    assert_eq!(list[0]["path"], "tests/basic.rs");
-    assert_eq!(list[0]["name"], "smoke");
+    assert_eq!(list[0]["path"], "src/billing.rs");
+    assert_eq!(list[0]["name"], "compute_total");
     assert_eq!(list[0]["kind"], "function");
     assert_eq!(list[0]["line"], 1);
     assert!(list[0]["score"].as_f64().unwrap() > 0.0);
 
-    let limited = env.json(&["--json", "locate", "smoke", "--limit", "1"]);
+    let limited = env.json(&["--json", "locate", "compute_total", "--limit", "1"]);
     assert_eq!(limited.as_array().unwrap().len(), 1);
 
     let chatter = env.json(&["--json", "locate", "merhaba"]);
     assert_eq!(chatter.as_array().unwrap().len(), 0);
 
-    let human = env.run(&["locate", "smoke"]);
+    let human = env.run(&["locate", "compute_total"]);
     assert!(human.status.success());
     let text = String::from_utf8_lossy(&human.stdout);
-    assert!(text.contains("tests/basic.rs:1"), "human output: {text}");
-    assert!(text.contains("smoke"), "human output: {text}");
+    assert!(text.contains("src/billing.rs:1"), "human output: {text}");
+    assert!(text.contains("compute_total"), "human output: {text}");
 
     let empty_human = env.run(&["locate", "devam et"]);
     assert!(empty_human.status.success());
