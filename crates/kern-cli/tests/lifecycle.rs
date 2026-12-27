@@ -512,7 +512,7 @@ fn fresh_clone_with_invalid_config_fails_without_writing() {
 }
 
 #[test]
-fn integrate_upgrades_old_wildcard_matcher_and_timeout_in_place() {
+fn integrate_raises_low_timeout_and_leaves_covering_matchers_in_place() {
     let env = TestEnv::new();
     env.init();
     let old_settings = json!({
@@ -577,22 +577,15 @@ fn integrate_upgrades_old_wildcard_matcher_and_timeout_in_place() {
     let settings = read_json(&env.project.join(".claude/settings.json"));
     let pre = settings["hooks"]["PreToolUse"].as_array().unwrap();
     assert_eq!(pre.len(), 2, "foreign hook must stay and no duplicate");
-    assert_eq!(
-        pre[0]["matcher"],
-        "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit"
-    );
+    assert_eq!(pre[0]["matcher"], "*");
     assert_eq!(pre[0]["hooks"][0]["timeout"], 10);
     assert_eq!(pre[0]["hooks"][0]["command"], "kern hook claude-code");
     assert_eq!(pre[1]["matcher"], "Read");
     assert_eq!(pre[1]["hooks"][0]["command"], "echo foreign");
-    assert_eq!(
-        settings["hooks"]["PostToolUse"][0]["matcher"],
-        "Bash|PowerShell"
-    );
-    assert_eq!(
-        settings["hooks"]["PostToolUseFailure"][0]["matcher"],
-        "Bash|PowerShell"
-    );
+    assert!(settings["hooks"]["PostToolUse"][0].get("matcher").is_none());
+    assert!(settings["hooks"]["PostToolUseFailure"][0]
+        .get("matcher")
+        .is_none());
     assert!(settings["hooks"]["SessionStart"].is_array());
     assert_eq!(
         settings["hooks"]["PreToolUse"]
@@ -630,4 +623,408 @@ fn integrate_upgrades_old_wildcard_matcher_and_timeout_in_place() {
         settings_after["hooks"].as_object().unwrap().len(),
         settings["hooks"].as_object().unwrap().len()
     );
+}
+
+#[test]
+fn integrate_keeps_composite_kern_commands_and_remove_reports_warning() {
+    let env = TestEnv::new();
+    env.init();
+    let composite_and = "kern hook claude-code && notify-send done";
+    let composite_semi = "kern hook claude-code; ./my-notify.sh";
+    let original_settings = json!({
+        "hooks": {
+            "PreToolUse": [
+                {
+                    "matcher": "Bash",
+                    "hooks": [
+                        { "type": "command", "command": composite_semi, "timeout": 30 }
+                    ]
+                }
+            ],
+            "PostToolUse": [
+                {
+                    "matcher": "Bash|PowerShell",
+                    "hooks": [
+                        { "type": "command", "command": composite_and, "timeout": 30 }
+                    ]
+                }
+            ]
+        }
+    });
+    write_settings(&env.project, &original_settings);
+
+    let applied = env.json(&["--json", "integrate", "claude-code", "--yes"]);
+    let actions = applied["actions"].to_string();
+    assert!(!actions.contains("added PreToolUse hook"), "{actions}");
+    assert!(!actions.contains("added PostToolUse hook"), "{actions}");
+    assert!(actions.contains("added SessionStart hook"), "{actions}");
+
+    let after = read_json(&env.project.join(".claude/settings.json"));
+    let pre = after["hooks"]["PreToolUse"].as_array().unwrap();
+    assert_eq!(pre.len(), 1, "no duplicate beside composite command");
+    assert_eq!(pre[0]["hooks"].as_array().unwrap().len(), 1);
+    assert_eq!(pre[0]["hooks"][0]["command"], composite_semi);
+    assert_eq!(pre[0]["hooks"][0]["timeout"], 30);
+    let post = after["hooks"]["PostToolUse"].as_array().unwrap();
+    assert_eq!(post.len(), 1, "no duplicate beside composite command");
+    assert_eq!(post[0]["hooks"].as_array().unwrap().len(), 1);
+    assert_eq!(post[0]["hooks"][0]["command"], composite_and);
+
+    let removed = env.json(&["--json", "integrate", "claude-code", "--remove", "--yes"]);
+    assert_eq!(removed["changed"], true);
+    let warnings = removed["warnings"].to_string();
+    assert!(warnings.contains("PreToolUse"), "{warnings}");
+    assert!(warnings.contains("PostToolUse"), "{warnings}");
+    assert!(warnings.contains("edit it manually"), "{warnings}");
+    let restored = read_json(&env.project.join(".claude/settings.json"));
+    assert_eq!(restored, original_settings);
+}
+
+#[test]
+fn remove_with_only_composite_kern_command_changes_nothing_and_warns() {
+    let env = TestEnv::new();
+    env.init();
+    let composite = "kern hook claude-code; ./my-notify.sh";
+    let original_settings = json!({
+        "hooks": {
+            "Stop": [
+                {
+                    "hooks": [
+                        { "type": "command", "command": composite }
+                    ]
+                }
+            ]
+        }
+    });
+    write_settings(&env.project, &original_settings);
+    let before = fs::read_to_string(env.project.join(".claude/settings.json")).unwrap();
+
+    let preview = env.json(&["--json", "integrate", "claude-code", "--remove"]);
+    assert_eq!(preview["changed"], false);
+    assert!(preview["warnings"].to_string().contains("Stop"));
+
+    let output = env.run(&["integrate", "claude-code", "--remove", "--yes"]);
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("Warning:"), "{text}");
+    assert!(text.contains("edit it manually"), "{text}");
+    assert_eq!(
+        fs::read_to_string(env.project.join(".claude/settings.json")).unwrap(),
+        before
+    );
+    assert_eq!(backup_files_count(&env.project.join(".kern/backups")), 0);
+}
+
+#[test]
+fn doctor_treats_composite_kern_command_as_enforcing() {
+    let env = TestEnv::new();
+    env.init();
+    let settings = json!({
+        "hooks": {
+            "PreToolUse": [
+                {
+                    "matcher": "*",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": "kern hook claude-code && notify-send done"
+                        }
+                    ]
+                }
+            ]
+        }
+    });
+    write_settings(&env.project, &settings);
+    let report = env.json(&["--json", "doctor"]);
+    assert_eq!(report["project"]["policy_enforcement"], "hook_configured");
+    assert!(!report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|diag| diag["id"] == "policy_advisory"));
+}
+
+#[test]
+fn integrate_preserves_higher_timeout_and_extra_handler_keys() {
+    let env = TestEnv::new();
+    env.init();
+    let settings = json!({
+        "hooks": {
+            "PreToolUse": [
+                {
+                    "matcher": "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": "kern hook claude-code",
+                            "timeout": 60,
+                            "customKey": "keep-me",
+                            "statusMessage": "custom status"
+                        }
+                    ]
+                }
+            ],
+            "PostToolUse": [
+                {
+                    "matcher": "Bash|PowerShell",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": "kern hook claude-code",
+                            "timeout": 5,
+                            "extra": "also-kept"
+                        }
+                    ]
+                }
+            ]
+        }
+    });
+    write_settings(&env.project, &settings);
+
+    let applied = env.json(&["--json", "integrate", "claude-code", "--yes"]);
+    let actions = applied["actions"].to_string();
+    assert!(
+        actions.contains("updated PostToolUse Kern hook"),
+        "{actions}"
+    );
+    assert!(
+        !actions.contains("updated PreToolUse Kern hook"),
+        "{actions}"
+    );
+
+    let first = read_json(&env.project.join(".claude/settings.json"));
+    let pre_handler = &first["hooks"]["PreToolUse"][0]["hooks"][0];
+    assert_eq!(pre_handler["timeout"], 60);
+    assert_eq!(pre_handler["customKey"], "keep-me");
+    assert_eq!(pre_handler["statusMessage"], "custom status");
+    let post_handler = &first["hooks"]["PostToolUse"][0]["hooks"][0];
+    assert_eq!(post_handler["timeout"], 10);
+    assert_eq!(post_handler["extra"], "also-kept");
+
+    let second = env.json(&["--json", "integrate", "claude-code", "--yes"]);
+    let second_actions = second["actions"].to_string();
+    assert!(
+        !second_actions.contains("updated PreToolUse Kern hook"),
+        "{second_actions}"
+    );
+    assert!(
+        !second_actions.contains("updated PostToolUse Kern hook"),
+        "{second_actions}"
+    );
+    let after_second = read_json(&env.project.join(".claude/settings.json"));
+    assert_eq!(
+        after_second["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"],
+        60
+    );
+    assert_eq!(
+        after_second["hooks"]["PreToolUse"][0]["hooks"][0]["customKey"],
+        "keep-me"
+    );
+}
+
+#[test]
+fn integrate_extracts_kern_handler_from_shared_group_with_narrow_matcher() {
+    let env = TestEnv::new();
+    env.init();
+    let settings = json!({
+        "hooks": {
+            "PreToolUse": [
+                {
+                    "matcher": "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit",
+                    "hooks": [
+                        { "type": "command", "command": "echo user pre" },
+                        { "type": "command", "command": "kern hook claude-code" }
+                    ]
+                }
+            ],
+            "PostToolUse": [
+                {
+                    "matcher": "Edit|Write",
+                    "hooks": [
+                        { "type": "command", "command": "echo user post", "timeout": 5 },
+                        { "type": "command", "command": "kern hook claude-code", "timeout": 15 }
+                    ]
+                }
+            ],
+            "PostToolUseFailure": [
+                {
+                    "matcher": "Edit",
+                    "hooks": [
+                        { "type": "command", "command": "kern hook claude-code" }
+                    ]
+                }
+            ]
+        }
+    });
+    write_settings(&env.project, &settings);
+
+    env.json(&["--json", "integrate", "claude-code", "--yes"]);
+    let after = read_json(&env.project.join(".claude/settings.json"));
+
+    let pre = after["hooks"]["PreToolUse"].as_array().unwrap();
+    assert_eq!(pre.len(), 1, "covering shared matcher stays as is");
+    assert_eq!(
+        pre[0]["matcher"],
+        "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit"
+    );
+    assert_eq!(pre[0]["hooks"].as_array().unwrap().len(), 2);
+
+    let post = after["hooks"]["PostToolUse"].as_array().unwrap();
+    assert_eq!(post.len(), 2, "Kern handler moved into its own group");
+    assert_eq!(post[0]["matcher"], "Edit|Write");
+    assert_eq!(post[0]["hooks"].as_array().unwrap().len(), 1);
+    assert_eq!(post[0]["hooks"][0]["command"], "echo user post");
+    assert_eq!(post[1]["matcher"], "Bash|PowerShell");
+    assert_eq!(post[1]["hooks"].as_array().unwrap().len(), 1);
+    assert_eq!(post[1]["hooks"][0]["command"], "kern hook claude-code");
+    assert_eq!(post[1]["hooks"][0]["timeout"], 15);
+
+    let failure = after["hooks"]["PostToolUseFailure"].as_array().unwrap();
+    assert_eq!(failure.len(), 1, "alone handler keeps its group");
+    assert_eq!(failure[0]["matcher"], "Bash|PowerShell");
+    assert_eq!(failure[0]["hooks"][0]["command"], "kern hook claude-code");
+
+    let second = env.json(&["--json", "integrate", "claude-code", "--yes"]);
+    let second_actions = second["actions"].to_string();
+    assert!(
+        !second_actions.contains("updated PostToolUse Kern hook"),
+        "{second_actions}"
+    );
+    let after_second = read_json(&env.project.join(".claude/settings.json"));
+    assert_eq!(after_second, after);
+}
+
+#[test]
+fn integrate_and_remove_preserve_bom_crlf_newline_and_indentation() {
+    let env = TestEnv::new();
+    env.init();
+    fs::create_dir_all(env.project.join(".claude")).unwrap();
+
+    let settings_text = "{\r\n    \"theme\": \"dark\",\r\n    \"hooks\": {\r\n        \"PreToolUse\": [\r\n            {\r\n                \"matcher\": \"Bash\",\r\n                \"hooks\": [\r\n                    { \"type\": \"command\", \"command\": \"echo existing\" }\r\n                ]\r\n            }\r\n        ]\r\n    }\r\n}";
+    let mut settings_bytes = vec![0xEF, 0xBB, 0xBF];
+    settings_bytes.extend_from_slice(settings_text.as_bytes());
+    fs::write(env.project.join(".claude/settings.json"), &settings_bytes).unwrap();
+
+    let mcp_text =
+        "{\r\n\t\"mcpServers\": {\r\n\t\t\"other\": { \"command\": \"other\" }\r\n\t}\r\n}\r\n";
+    let mut mcp_bytes = vec![0xEF, 0xBB, 0xBF];
+    mcp_bytes.extend_from_slice(mcp_text.as_bytes());
+    fs::write(env.project.join(".mcp.json"), &mcp_bytes).unwrap();
+
+    let applied = env.json(&["--json", "integrate", "claude-code", "--yes"]);
+    assert_eq!(applied["mode"], "apply");
+
+    let settings_out = fs::read(env.project.join(".claude/settings.json")).unwrap();
+    assert!(settings_out.starts_with(&[0xEF, 0xBB, 0xBF]));
+    let settings_out_text = std::str::from_utf8(&settings_out[3..]).unwrap();
+    assert!(
+        settings_out_text.contains("\r\n    \"theme\""),
+        "{settings_out_text}"
+    );
+    assert!(!settings_out_text.ends_with('\n'));
+    assert!(!settings_out_text.replace("\r\n", "").contains('\n'));
+    let settings_value: Value = serde_json::from_str(settings_out_text).unwrap();
+    assert!(settings_value["hooks"]
+        .to_string()
+        .contains("kern hook claude-code"));
+
+    let mcp_out = fs::read(env.project.join(".mcp.json")).unwrap();
+    assert!(mcp_out.starts_with(&[0xEF, 0xBB, 0xBF]));
+    let mcp_out_text = std::str::from_utf8(&mcp_out[3..]).unwrap();
+    assert!(
+        mcp_out_text.contains("\r\n\t\"mcpServers\""),
+        "{mcp_out_text}"
+    );
+    assert!(mcp_out_text.ends_with("\r\n"));
+    assert!(!mcp_out_text.replace("\r\n", "").contains('\n'));
+    let mcp_value: Value = serde_json::from_str(mcp_out_text).unwrap();
+    assert!(mcp_value["mcpServers"]["kern"].is_object());
+
+    env.json(&["--json", "integrate", "claude-code", "--remove", "--yes"]);
+
+    let settings_removed = fs::read(env.project.join(".claude/settings.json")).unwrap();
+    assert!(settings_removed.starts_with(&[0xEF, 0xBB, 0xBF]));
+    let settings_removed_text = std::str::from_utf8(&settings_removed[3..]).unwrap();
+    assert!(
+        settings_removed_text.contains("\r\n    \"theme\""),
+        "{settings_removed_text}"
+    );
+    assert!(!settings_removed_text.ends_with('\n'));
+    assert!(!settings_removed_text.replace("\r\n", "").contains('\n'));
+    let settings_removed_value: Value = serde_json::from_str(settings_removed_text).unwrap();
+    assert!(!settings_removed_value.to_string().contains("\"kern\""));
+    assert_eq!(settings_removed_value["theme"], "dark");
+
+    let mcp_removed = fs::read(env.project.join(".mcp.json")).unwrap();
+    assert!(mcp_removed.starts_with(&[0xEF, 0xBB, 0xBF]));
+    let mcp_removed_text = std::str::from_utf8(&mcp_removed[3..]).unwrap();
+    assert!(
+        mcp_removed_text.contains("\r\n\t\"mcpServers\""),
+        "{mcp_removed_text}"
+    );
+    assert!(mcp_removed_text.ends_with("\r\n"));
+    assert!(!mcp_removed_text.replace("\r\n", "").contains('\n'));
+    let mcp_removed_value: Value = serde_json::from_str(mcp_removed_text).unwrap();
+    assert!(!mcp_removed_value["mcpServers"]
+        .to_string()
+        .contains("\"kern\""));
+}
+
+#[cfg(unix)]
+#[test]
+fn integrate_and_remove_write_through_symlinked_settings_to_target() {
+    use std::os::unix::fs::symlink;
+
+    let env = TestEnv::new();
+    env.init();
+    let shared_dir = env.project.join("shared");
+    fs::create_dir_all(&shared_dir).unwrap();
+    let target = shared_dir.join("settings.json");
+    let original_settings = foreign_settings();
+    let mut text = serde_json::to_string_pretty(&original_settings).unwrap();
+    text.push('\n');
+    fs::write(&target, text).unwrap();
+
+    fs::create_dir_all(env.project.join(".claude")).unwrap();
+    let link = env.project.join(".claude/settings.json");
+    symlink(Path::new("../shared/settings.json"), &link).unwrap();
+    assert!(fs::symlink_metadata(&link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+
+    let applied = env.json(&["--json", "integrate", "claude-code", "--yes"]);
+    assert_eq!(applied["mode"], "apply");
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "integrate must not replace the symlink with a regular file"
+    );
+    let target_value = read_json(&target);
+    assert!(target_value["hooks"]["PreToolUse"]
+        .to_string()
+        .contains("kern hook claude-code"));
+    let mut target_entries: Vec<String> = fs::read_dir(&shared_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    target_entries.sort();
+    assert_eq!(target_entries, vec!["settings.json"]);
+
+    let removed = env.json(&["--json", "integrate", "claude-code", "--remove", "--yes"]);
+    assert_eq!(removed["changed"], true);
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "remove must not replace the symlink with a regular file"
+    );
+    assert_eq!(read_json(&target), original_settings);
 }
