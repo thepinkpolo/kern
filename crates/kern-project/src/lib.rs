@@ -22,6 +22,7 @@ pub mod gitinfo;
 pub mod init;
 pub mod reconstruction;
 pub mod scan;
+pub mod symbols;
 
 pub use checkpoint::{
     apply_restore, create_checkpoint, list_checkpoints, load_checkpoint, preview_restore,
@@ -45,3 +46,4 @@ pub use reconstruction::{
 pub use scan::{
     categorize_file, diff_files, language_for_path, scan_project, ScanOutput, ScannedFile,
 };
+pub use symbols::{extract_symbols, MAX_LINE_CHARS, MAX_SYMBOLS_PER_FILE};
