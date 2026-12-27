@@ -22,7 +22,9 @@ impl Store {
     /// Replace every symbol recorded for `path`. An empty slice removes them.
     pub fn replace_symbols(&self, path: &str, symbols: &[Symbol]) -> Result<()> {
         self.conn
-            .execute("DELETE FROM symbols WHERE path = ?1", [path])
+            .prepare_cached("DELETE FROM symbols WHERE path = ?1")
+            .map_err(map_sqlite)?
+            .execute([path])
             .map_err(map_sqlite)?;
         let mut stmt = self
             .conn

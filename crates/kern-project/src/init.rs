@@ -18,23 +18,24 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use kern_core::config::{write_kern_gitignore, GlobalConfig, ProjectConfig, CONFIG_HEADER};
 use kern_core::ids::{new_id, now_rfc3339, timestamp_after_seconds};
-use kern_core::models::{KnowledgeEntry, NewAudit, NewKnowledge};
+use kern_core::models::{FileToIndex, KnowledgeEntry, NewAudit, NewKnowledge};
 use kern_core::paths::{KernPaths, ProjectPaths};
 use kern_core::provenance::{KnowledgeKind, Provenance};
 use kern_core::registry::Registry;
 use kern_core::{KernError, Result, VERSION};
-use kern_storage::{KnowledgeFilter, Store};
+use kern_storage::{KnowledgeFilter, Store, Symbol};
 
 use crate::export;
 use crate::gitinfo::{read_git_summary, GitSummary};
 use crate::reconstruction::{derive_file_knowledge_with, derive_global_knowledge_with, GLOBAL_TAG};
-use crate::scan::{diff_files, scan_project};
+use crate::scan::{diff_files, scan_project_incremental, ScanOutput};
 use crate::symbols::extract_symbols;
 use kern_security::Redactor;
 
@@ -80,6 +81,10 @@ pub struct RefreshReport {
     pub knowledge_created: usize,
     pub stale_entries_marked: usize,
     pub exports: Vec<String>,
+    /// True when every change found by the scan was committed. A budgeted
+    /// refresh that ran out of time before finishing returns `false` so the
+    /// next call can continue from the committed batches.
+    pub complete: bool,
 }
 
 struct RefreshOutcome {
@@ -413,6 +418,19 @@ pub const SYMBOLS_META_KEY: &str = "symbols_version";
 /// Current symbol-extractor version. Bump to force a one-time backfill.
 pub const SYMBOLS_VERSION: &str = "1";
 
+const AUTO_REFRESH_BUSY_TIMEOUT: Duration = Duration::from_millis(250);
+const AUTO_REFRESH_BATCH_FILES: usize = 200;
+const SYMBOLS_BACKFILL_META_KEY: &str = "symbols_backfill_cursor";
+const AUTO_REFRESH_PROGRESS_META_KEY: &str = "auto_refresh_progress";
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct RefreshProgress {
+    added: usize,
+    updated: usize,
+    knowledge_created: usize,
+    unknown_gaps: usize,
+}
+
 /// Refresh automatically when automation is enabled and either `force` is true
 /// (session lifecycle boundaries) or the configured interval has elapsed.
 ///
@@ -427,8 +445,74 @@ pub fn auto_refresh_project(
     redactor: &Redactor,
     force: bool,
 ) -> Result<Option<RefreshReport>> {
-    if !config.automation.auto_refresh {
+    if auto_refresh_throttled(store, config, force)? {
         return Ok(None);
+    }
+    let result = store.with_busy_timeout(AUTO_REFRESH_BUSY_TIMEOUT, |store| {
+        // Probe the write lock first so a busy database fails fast instead of
+        // spending seconds scanning before the first insert.
+        store.with_immediate_transaction(|_| Ok(()))?;
+        refresh_project_with_redactor(project, config, store, redactor)
+    });
+    match result {
+        Ok(report) => {
+            store.set_meta(AUTO_REFRESH_META_KEY, &now_rfc3339())?;
+            Ok(Some(report))
+        }
+        Err(err) if is_busy_error(&err) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+/// Budgeted automatic refresh for hooks.
+///
+/// Works in committed batches (so a killed hook never rolls back finished
+/// work), stops when `budget` is used up, and returns a report with
+/// `complete = false` while files remain. The throttle timestamp is only
+/// updated by a complete refresh, so the next call continues with the
+/// remaining files. A busy write lock gives up after roughly 250 ms with
+/// `Ok(None)`.
+pub fn auto_refresh_within(
+    project: &ProjectPaths,
+    config: &ProjectConfig,
+    store: &mut Store,
+    redactor: &Redactor,
+    force: bool,
+    budget: Duration,
+) -> Result<Option<RefreshReport>> {
+    if auto_refresh_throttled(store, config, force)? {
+        return Ok(None);
+    }
+    let result = store.with_busy_timeout(AUTO_REFRESH_BUSY_TIMEOUT, |store| {
+        // Probe the write lock before scanning/extracting so a busy lock gives
+        // up quickly with Ok(None) instead of waiting the full scan time.
+        store.with_immediate_transaction(|_| Ok(()))?;
+        refresh_inner_with_budget(
+            project,
+            config,
+            store,
+            false,
+            Some("project.refresh"),
+            redactor,
+            Some(budget),
+        )
+    });
+    match result {
+        Ok(outcome) => {
+            let report = outcome.report;
+            if report.complete {
+                store.set_meta(AUTO_REFRESH_META_KEY, &now_rfc3339())?;
+            }
+            Ok(Some(report))
+        }
+        Err(err) if is_busy_error(&err) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn auto_refresh_throttled(store: &Store, config: &ProjectConfig, force: bool) -> Result<bool> {
+    if !config.automation.auto_refresh {
+        return Ok(true);
     }
     if !force {
         if let Some(last) = store.get_meta(AUTO_REFRESH_META_KEY)? {
@@ -436,13 +520,23 @@ pub fn auto_refresh_project(
                 i64::try_from(config.automation.refresh_interval_seconds).unwrap_or(i64::MAX);
             let cutoff = timestamp_after_seconds(-interval);
             if last.as_str() >= cutoff.as_str() {
-                return Ok(None);
+                return Ok(true);
             }
         }
     }
-    let report = refresh_project_with_redactor(project, config, store, redactor)?;
-    store.set_meta(AUTO_REFRESH_META_KEY, &now_rfc3339())?;
-    Ok(Some(report))
+    Ok(false)
+}
+
+fn is_busy_error(err: &KernError) -> bool {
+    match err {
+        KernError::Storage(message) => {
+            let lower = message.to_ascii_lowercase();
+            lower.contains("database is locked")
+                || lower.contains("database table is locked")
+                || lower.contains("busy")
+        }
+        _ => false,
+    }
 }
 
 fn refresh_inner(
@@ -453,153 +547,442 @@ fn refresh_inner(
     audit_action: Option<&str>,
     redactor: &Redactor,
 ) -> Result<RefreshOutcome> {
+    refresh_inner_with_budget(
+        project,
+        config,
+        store,
+        force_knowledge,
+        audit_action,
+        redactor,
+        None,
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileActionKind {
+    New,
+    Changed,
+    Rebuild,
+}
+
+struct PendingFile<'a> {
+    file: &'a crate::scan::ScannedFile,
+    kind: FileActionKind,
+}
+
+struct PreparedFile {
+    index: FileToIndex,
+    kind: FileActionKind,
+    derived: Vec<NewKnowledge>,
+    symbols: Option<Vec<Symbol>>,
+}
+
+struct BatchCounts {
+    added: usize,
+    updated: usize,
+    knowledge_created: usize,
+    unknown_gaps: usize,
+}
+
+#[derive(Debug, Default)]
+struct RefreshCounters {
+    added: usize,
+    updated: usize,
+    removed: usize,
+    stale_entries_marked: usize,
+    knowledge_created: usize,
+    unknown_gaps: usize,
+}
+
+struct FinalizeCounts {
+    removed: usize,
+    stale_entries_marked: usize,
+    knowledge_created: usize,
+    unknown_gaps: usize,
+}
+
+fn prepare_file(
+    file: &crate::scan::ScannedFile,
+    kind: FileActionKind,
+    redactor: &Redactor,
+    symbols_outdated: bool,
+) -> PreparedFile {
+    let derived = derive_file_knowledge_with(&file.path, &file.content, redactor);
+    let symbols = if symbols_outdated {
+        None
+    } else {
+        Some(extract_symbols(
+            &file.path,
+            file.language.as_deref(),
+            &file.content,
+        ))
+    };
+    PreparedFile {
+        index: file.to_file_to_index(),
+        kind,
+        derived,
+        symbols,
+    }
+}
+
+fn apply_prepared_batch(store: &Store, prepared: &[PreparedFile]) -> Result<BatchCounts> {
+    let mut counts = BatchCounts {
+        added: 0,
+        updated: 0,
+        knowledge_created: 0,
+        unknown_gaps: 0,
+    };
+    for item in prepared {
+        store.upsert_indexed_file(&item.index)?;
+        match item.kind {
+            FileActionKind::New => counts.added += 1,
+            FileActionKind::Changed => {
+                counts.updated += 1;
+                store.delete_derived_for_path(&item.index.path)?;
+            }
+            FileActionKind::Rebuild => {
+                store.delete_derived_for_path(&item.index.path)?;
+            }
+        }
+        let (inserted, gaps) = insert_entries(store, &item.derived)?;
+        counts.knowledge_created += inserted;
+        counts.unknown_gaps += gaps;
+        if let Some(symbols) = &item.symbols {
+            store.replace_symbols(&item.index.path, symbols)?;
+        }
+    }
+    Ok(counts)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_refresh(
+    store: &Store,
+    project: &ProjectPaths,
+    config: &ProjectConfig,
+    scan: &ScanOutput,
+    removed_paths: &[String],
+    now: &str,
+    redactor: &Redactor,
+    symbols_outdated: bool,
+    audit_action: Option<&str>,
+    added: usize,
+    updated: usize,
+    unchanged: usize,
+    knowledge_created_before: usize,
+) -> Result<FinalizeCounts> {
+    // Removed files: keep their derived knowledge as stale so gaps stay visible.
+    let mut stale_entries_marked = 0usize;
+    for path in removed_paths {
+        stale_entries_marked += store.mark_stale_by_source_path(path, now)?;
+        store.replace_symbols(path, &[])?;
+    }
+
+    if symbols_outdated {
+        store.set_meta(SYMBOLS_META_KEY, SYMBOLS_VERSION)?;
+        store.delete_meta(SYMBOLS_BACKFILL_META_KEY)?;
+    }
+    store.delete_meta(AUTO_REFRESH_PROGRESS_META_KEY)?;
+
+    let keep: HashSet<String> = scan.files.iter().map(|file| file.path.clone()).collect();
+    let pruned = store.prune_indexed_files(&keep)?;
+    let removed = pruned.len();
+
+    // Rebuild global derived entries idempotently.
+    clear_global_derived(store)?;
+    let global_entries = derive_global_knowledge_with(project, config, &scan.files, redactor);
+    let (global_inserted, global_gaps) = insert_entries(store, &global_entries)?;
+    let knowledge_created = knowledge_created_before + global_inserted;
+
+    if let Some(action) = audit_action {
+        store.append_audit(&NewAudit::info(
+            action,
+            json!({
+                "added": added,
+                "updated": updated,
+                "removed": removed,
+                "unchanged": unchanged,
+                "files_indexed": scan.files.len(),
+                "files_skipped": scan.skipped,
+                "knowledge_created": knowledge_created,
+                "stale_entries_marked": stale_entries_marked,
+            }),
+        ))?;
+    }
+
+    Ok(FinalizeCounts {
+        removed,
+        stale_entries_marked,
+        knowledge_created: global_inserted,
+        unknown_gaps: global_gaps,
+    })
+}
+
+fn make_outcome(
+    store: &Store,
+    scan: &ScanOutput,
+    unchanged: usize,
+    counters: &RefreshCounters,
+    complete: bool,
+    exports: Vec<String>,
+) -> Result<RefreshOutcome> {
+    let report = RefreshReport {
+        added: counters.added,
+        updated: counters.updated,
+        removed: counters.removed,
+        unchanged,
+        files_skipped: scan.skipped,
+        files_indexed_total: store.count_indexed_files()? as usize,
+        knowledge_created: counters.knowledge_created,
+        stale_entries_marked: counters.stale_entries_marked,
+        exports,
+        complete,
+    };
+    Ok(RefreshOutcome {
+        report,
+        unknown_gaps: counters.unknown_gaps,
+    })
+}
+
+fn refresh_inner_with_budget(
+    project: &ProjectPaths,
+    config: &ProjectConfig,
+    store: &mut Store,
+    force_knowledge: bool,
+    audit_action: Option<&str>,
+    redactor: &Redactor,
+    budget: Option<Duration>,
+) -> Result<RefreshOutcome> {
     if !project.is_initialized() {
         return Err(KernError::NotInitialized(project.root.clone()));
     }
     config.validate()?;
+    let started = Instant::now();
 
-    let scan = scan_project(project, config)?;
     let existing = store.list_indexed_files()?;
+    let symbols_outdated = store.get_meta(SYMBOLS_META_KEY)?.as_deref() != Some(SYMBOLS_VERSION);
+    // Rebuilds and symbol backfills must always read and hash every file; a
+    // normal incremental refresh may reuse hashes for unchanged size+mtime.
+    let full_scan = force_knowledge || symbols_outdated;
+    let scan = scan_project_incremental(project, config, &existing, full_scan)?;
     let diff = diff_files(&scan.files, &existing);
     let unchanged = diff.unchanged_files.len();
     let now = now_rfc3339();
 
-    // Apply every database mutation for this refresh inside one immediate
-    // transaction: a crash or error cannot leave a half-updated index.
-    let (added, updated, removed, stale_entries_marked, knowledge_created, unknown_gaps) = store
-        .with_immediate_transaction(|store| {
-            let mut added = 0usize;
-            let mut updated = 0usize;
-            let mut knowledge_created = 0usize;
-            let mut unknown_gaps = 0usize;
+    let mut pending: Vec<PendingFile<'_>> = Vec::new();
+    for file in &diff.new_files {
+        pending.push(PendingFile {
+            file,
+            kind: FileActionKind::New,
+        });
+    }
+    for (file, _previous) in &diff.changed_files {
+        pending.push(PendingFile {
+            file,
+            kind: FileActionKind::Changed,
+        });
+    }
+    if force_knowledge {
+        for (file, _previous) in &diff.unchanged_files {
+            pending.push(PendingFile {
+                file,
+                kind: FileActionKind::Rebuild,
+            });
+        }
+    }
 
-            // Symbol extraction runs in the same transaction and only over the
-            // files accepted by the scanner. A missing or outdated version
-            // meta key triggers one full backfill (for example after upgrading
-            // a v3 project whose symbols table is empty).
-            let symbols_outdated =
-                store.get_meta(SYMBOLS_META_KEY)?.as_deref() != Some(SYMBOLS_VERSION);
+    let mut counters = RefreshCounters::default();
 
-            // New files.
-            for file in &diff.new_files {
-                store.upsert_indexed_file(&file.to_file_to_index())?;
-                added += 1;
-                let derived = derive_file_knowledge_with(&file.path, &file.content, redactor);
-                let (inserted, gaps) = insert_entries(store, &derived)?;
-                knowledge_created += inserted;
-                unknown_gaps += gaps;
-                if !symbols_outdated {
-                    let symbols =
-                        extract_symbols(&file.path, file.language.as_deref(), &file.content);
-                    store.replace_symbols(&file.path, &symbols)?;
-                }
-            }
+    match budget {
+        None => {
+            // Prepare all extraction work outside the write transaction so
+            // the lock is held only for the inserts.
+            let prepared: Vec<PreparedFile> = pending
+                .iter()
+                .map(|item| prepare_file(item.file, item.kind, redactor, symbols_outdated))
+                .collect();
+            let all_symbols: Option<Vec<(String, Vec<Symbol>)>> = if symbols_outdated {
+                Some(
+                    scan.files
+                        .iter()
+                        .map(|file| {
+                            (
+                                file.path.clone(),
+                                extract_symbols(
+                                    &file.path,
+                                    file.language.as_deref(),
+                                    &file.content,
+                                ),
+                            )
+                        })
+                        .collect(),
+                )
+            } else {
+                None
+            };
 
-            // Changed files: remove every previously derived entry for the path
-            // (including previous unreadable-manifest gaps) and re-derive.
-            for (file, _previous) in &diff.changed_files {
-                store.upsert_indexed_file(&file.to_file_to_index())?;
-                updated += 1;
-                remove_derived_for_path(store, &file.path)?;
-                let derived = derive_file_knowledge_with(&file.path, &file.content, redactor);
-                let (inserted, gaps) = insert_entries(store, &derived)?;
-                knowledge_created += inserted;
-                unknown_gaps += gaps;
-                if !symbols_outdated {
-                    let symbols =
-                        extract_symbols(&file.path, file.language.as_deref(), &file.content);
-                    store.replace_symbols(&file.path, &symbols)?;
-                }
-            }
+            let final_counts = store.with_immediate_transaction(|store| {
+                let batch = apply_prepared_batch(store, &prepared)?;
+                let mut knowledge_created = batch.knowledge_created;
+                let mut unknown_gaps = batch.unknown_gaps;
 
-            // Unchanged files: only touched by a full knowledge rebuild.
-            if force_knowledge {
-                for (file, _previous) in &diff.unchanged_files {
-                    store.upsert_indexed_file(&file.to_file_to_index())?;
-                    remove_derived_for_path(store, &file.path)?;
-                    let derived = derive_file_knowledge_with(&file.path, &file.content, redactor);
-                    let (inserted, gaps) = insert_entries(store, &derived)?;
-                    knowledge_created += inserted;
-                    unknown_gaps += gaps;
-                    if !symbols_outdated {
-                        let symbols =
-                            extract_symbols(&file.path, file.language.as_deref(), &file.content);
-                        store.replace_symbols(&file.path, &symbols)?;
+                if let Some(symbols) = &all_symbols {
+                    for (path, file_symbols) in symbols {
+                        store.replace_symbols(path, file_symbols)?;
                     }
                 }
-            }
+                let final_counts = finalize_refresh(
+                    store,
+                    project,
+                    config,
+                    &scan,
+                    &diff.removed_paths,
+                    &now,
+                    redactor,
+                    symbols_outdated,
+                    audit_action,
+                    batch.added,
+                    batch.updated,
+                    unchanged,
+                    knowledge_created,
+                )?;
+                knowledge_created += final_counts.knowledge_created;
+                unknown_gaps += final_counts.unknown_gaps;
+                counters.added = batch.added;
+                counters.updated = batch.updated;
+                counters.knowledge_created = knowledge_created;
+                counters.unknown_gaps = unknown_gaps;
+                Ok(final_counts)
+            })?;
+            counters.removed = final_counts.removed;
+            counters.stale_entries_marked = final_counts.stale_entries_marked;
+        }
+        Some(budget) => {
+            let can_start = |work_done: bool| {
+                budget > Duration::ZERO && (started.elapsed() < budget || !work_done)
+            };
+            let mut work_done = false;
+            let mut progress: RefreshProgress = store
+                .get_meta(AUTO_REFRESH_PROGRESS_META_KEY)?
+                .map(|raw| serde_json::from_str(&raw))
+                .transpose()?
+                .unwrap_or_default();
 
-            // Removed files: keep their derived knowledge as stale so gaps stay visible.
-            let mut stale_entries_marked = 0usize;
-            for path in &diff.removed_paths {
-                stale_entries_marked += store.mark_stale_by_source_path(path, &now)?;
-                store.replace_symbols(path, &[])?;
+            let mut index = 0usize;
+            while index < pending.len() {
+                if !can_start(work_done) {
+                    return make_outcome(store, &scan, unchanged, &counters, false, Vec::new());
+                }
+                let end = (index + AUTO_REFRESH_BATCH_FILES).min(pending.len());
+                let prepared: Vec<PreparedFile> = pending[index..end]
+                    .iter()
+                    .map(|item| prepare_file(item.file, item.kind, redactor, symbols_outdated))
+                    .collect();
+                let (batch, next_progress) = store.with_immediate_transaction(|store| {
+                    let batch = apply_prepared_batch(store, &prepared)?;
+                    let next = RefreshProgress {
+                        added: progress.added + batch.added,
+                        updated: progress.updated + batch.updated,
+                        knowledge_created: progress.knowledge_created + batch.knowledge_created,
+                        unknown_gaps: progress.unknown_gaps + batch.unknown_gaps,
+                    };
+                    store.set_meta(
+                        AUTO_REFRESH_PROGRESS_META_KEY,
+                        &serde_json::to_string(&next)?,
+                    )?;
+                    Ok((batch, next))
+                })?;
+                progress = next_progress;
+                counters.added += batch.added;
+                counters.updated += batch.updated;
+                counters.knowledge_created += batch.knowledge_created;
+                counters.unknown_gaps += batch.unknown_gaps;
+                work_done = true;
+                index = end;
             }
 
             if symbols_outdated {
-                for file in &scan.files {
-                    let symbols =
-                        extract_symbols(&file.path, file.language.as_deref(), &file.content);
-                    store.replace_symbols(&file.path, &symbols)?;
+                let cursor = store.get_meta(SYMBOLS_BACKFILL_META_KEY)?;
+                let backfill: Vec<&crate::scan::ScannedFile> = scan
+                    .files
+                    .iter()
+                    .filter(|file| {
+                        cursor
+                            .as_deref()
+                            .is_none_or(|last| file.path.as_str() > last)
+                    })
+                    .collect();
+                let mut index = 0usize;
+                while index < backfill.len() {
+                    if !can_start(work_done) {
+                        return make_outcome(store, &scan, unchanged, &counters, false, Vec::new());
+                    }
+                    let end = (index + AUTO_REFRESH_BATCH_FILES).min(backfill.len());
+                    let prepared: Vec<(String, Vec<Symbol>)> = backfill[index..end]
+                        .iter()
+                        .map(|file| {
+                            (
+                                file.path.clone(),
+                                extract_symbols(
+                                    &file.path,
+                                    file.language.as_deref(),
+                                    &file.content,
+                                ),
+                            )
+                        })
+                        .collect();
+                    let last_path = prepared
+                        .last()
+                        .map(|(path, _)| path.clone())
+                        .unwrap_or_default();
+                    store.with_immediate_transaction(|store| {
+                        for (path, symbols) in &prepared {
+                            store.replace_symbols(path, symbols)?;
+                        }
+                        store.set_meta(SYMBOLS_BACKFILL_META_KEY, &last_path)?;
+                        Ok(())
+                    })?;
+                    work_done = true;
+                    index = end;
                 }
-                store.set_meta(SYMBOLS_META_KEY, SYMBOLS_VERSION)?;
-            }
-            let keep: HashSet<String> = scan.files.iter().map(|file| file.path.clone()).collect();
-            let pruned = store.prune_indexed_files(&keep)?;
-            let removed = pruned.len();
-
-            // Rebuild global derived entries idempotently.
-            clear_global_derived(store)?;
-            let global_entries =
-                derive_global_knowledge_with(project, config, &scan.files, redactor);
-            let (global_inserted, global_gaps) = insert_entries(store, &global_entries)?;
-            knowledge_created += global_inserted;
-            unknown_gaps += global_gaps;
-
-            if let Some(action) = audit_action {
-                store.append_audit(&NewAudit::info(
-                    action,
-                    json!({
-                        "added": added,
-                        "updated": updated,
-                        "removed": removed,
-                        "unchanged": unchanged,
-                        "files_indexed": scan.files.len(),
-                        "files_skipped": scan.skipped,
-                        "knowledge_created": knowledge_created,
-                        "stale_entries_marked": stale_entries_marked,
-                    }),
-                ))?;
             }
 
-            Ok((
-                added,
-                updated,
-                removed,
-                stale_entries_marked,
-                knowledge_created,
-                unknown_gaps,
-            ))
-        })?;
+            if !can_start(work_done) {
+                return make_outcome(store, &scan, unchanged, &counters, false, Vec::new());
+            }
+            let previous_added = progress.added.saturating_sub(counters.added);
+            let previous_updated = progress.updated.saturating_sub(counters.updated);
+            let original_unchanged = unchanged.saturating_sub(previous_added + previous_updated);
+            let audit_added = progress.added.max(counters.added);
+            let audit_updated = progress.updated.max(counters.updated);
+            let audit_knowledge_created =
+                progress.knowledge_created.max(counters.knowledge_created);
+            let final_counts = store.with_immediate_transaction(|store| {
+                finalize_refresh(
+                    store,
+                    project,
+                    config,
+                    &scan,
+                    &diff.removed_paths,
+                    &now,
+                    redactor,
+                    symbols_outdated,
+                    audit_action,
+                    audit_added,
+                    audit_updated,
+                    original_unchanged,
+                    audit_knowledge_created,
+                )
+            })?;
+            counters.removed = final_counts.removed;
+            counters.stale_entries_marked = final_counts.stale_entries_marked;
+            counters.knowledge_created += final_counts.knowledge_created;
+            counters.unknown_gaps += final_counts.unknown_gaps;
+        }
+    }
 
     // Exports are derived files written atomically after the database commit.
     let exports = export::export_markdown_with_redactor(project, store, config, redactor)?;
-    let report = RefreshReport {
-        added,
-        updated,
-        removed,
-        unchanged,
-        files_skipped: scan.skipped,
-        files_indexed_total: scan.files.len(),
-        knowledge_created,
-        stale_entries_marked,
-        exports,
-    };
-
-    Ok(RefreshOutcome {
-        report,
-        unknown_gaps,
-    })
+    make_outcome(store, &scan, unchanged, &counters, true, exports)
 }
 
 fn is_derived_provenance(provenance: Provenance) -> bool {
@@ -631,27 +1014,6 @@ fn clear_global_derived(store: &Store) -> Result<usize> {
     let mut removed = 0usize;
     for entry in entries {
         if is_global_derived(&entry) && store.delete_knowledge(&entry.id)? {
-            removed += 1;
-        }
-    }
-    Ok(removed)
-}
-
-/// Remove every derived entry tied to `path`, including prior `unknown` gaps
-/// such as an unreadable manifest. User-owned and critical entries survive.
-fn remove_derived_for_path(store: &Store, path: &str) -> Result<usize> {
-    let entries = store.list_knowledge(&KnowledgeFilter {
-        include_stale: true,
-        source_path: Some(path.to_string()),
-        ..KnowledgeFilter::default()
-    })?;
-    let mut removed = 0usize;
-    for entry in entries {
-        if entry.owner.as_deref() == Some(kern_core::DERIVED_OWNER)
-            && !entry.critical
-            && is_derived_provenance(entry.provenance)
-            && store.delete_knowledge(&entry.id)?
-        {
             removed += 1;
         }
     }
@@ -1385,5 +1747,456 @@ mod tests {
         assert_eq!(symbols.len(), 1);
         assert_eq!(symbols[0].name, "sentinel");
         empty_store.close().unwrap();
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn indexed_snapshot(
+        store: &Store,
+    ) -> Vec<(
+        String,
+        String,
+        i64,
+        Option<String>,
+        String,
+        i64,
+        Option<String>,
+    )> {
+        store
+            .list_indexed_files()
+            .unwrap()
+            .into_iter()
+            .map(|file| {
+                (
+                    file.path,
+                    file.sha256,
+                    file.size,
+                    file.language,
+                    file.category,
+                    file.line_count,
+                    file.summary,
+                )
+            })
+            .collect()
+    }
+
+    fn symbol_snapshot(store: &Store) -> Vec<(String, String, String, i64, String)> {
+        let mut symbols: Vec<_> = store
+            .list_symbols()
+            .unwrap()
+            .into_iter()
+            .map(|symbol| {
+                (
+                    symbol.path,
+                    symbol.name,
+                    symbol.kind,
+                    symbol.line,
+                    symbol.terms,
+                )
+            })
+            .collect();
+        symbols.sort();
+        symbols
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn knowledge_snapshot(
+        store: &Store,
+        root: &Path,
+    ) -> Vec<(
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        u64,
+        bool,
+        Vec<String>,
+        Option<String>,
+        bool,
+    )> {
+        let root_text = root.to_string_lossy().to_string();
+        let mut entries: Vec<_> = store
+            .list_knowledge(&KnowledgeFilter {
+                include_stale: true,
+                ..KnowledgeFilter::default()
+            })
+            .unwrap()
+            .into_iter()
+            .map(|entry| {
+                (
+                    entry.kind.as_str().to_string(),
+                    entry.title,
+                    entry.content.replace(&root_text, "<root>"),
+                    entry.provenance.as_str().to_string(),
+                    entry.source,
+                    entry.source_path,
+                    entry.confidence.to_bits(),
+                    entry.critical,
+                    entry.tags,
+                    entry.owner,
+                    entry.stale,
+                )
+            })
+            .collect();
+        entries.sort();
+        entries
+    }
+
+    #[test]
+    fn budgeted_refresh_continues_across_calls_with_same_content_as_full_refresh() {
+        let tmp = tempdir().unwrap();
+        let full_root = tmp.path().join("full");
+        let batch_root = tmp.path().join("batch");
+        let kerns = KernPaths::with_home(tmp.path().join("home"));
+        for root in [&full_root, &batch_root] {
+            fs::create_dir_all(root).unwrap();
+            fixture_project(root);
+            let project = ProjectPaths::new(root);
+            initialize_project(
+                &project,
+                &kerns,
+                &GlobalConfig::default(),
+                &InitOptions {
+                    name: Some("demo".into()),
+                    ..InitOptions::default()
+                },
+            )
+            .unwrap();
+        }
+        // More than one 200-file batch so the budgeted refresh must commit
+        // partial progress across several calls.
+        for index in 0..450 {
+            let rel = format!("src/batch/file{index:03}.ts");
+            let contents = format!(
+                "// module {index}\nexport interface Item{index} {{ value: number; }}\n\
+                 export function compute{index}(item: Item{index}): number {{ return item.value + {index}; }}\n"
+            );
+            write(&full_root, &rel, &contents);
+            write(&batch_root, &rel, &contents);
+        }
+
+        let full_project = ProjectPaths::new(&full_root);
+        let full_config = ProjectConfig::load(&full_project.config).unwrap();
+        let mut full_store = Store::open(&full_project.db).unwrap();
+        let full_report = refresh_project(&full_project, &full_config, &mut full_store).unwrap();
+        assert!(full_report.complete);
+        assert_eq!(full_report.added, 450);
+
+        let batch_project = ProjectPaths::new(&batch_root);
+        let batch_config = ProjectConfig::load(&batch_project.config).unwrap();
+        let mut batch_store = Store::open(&batch_project.db).unwrap();
+        let redactor = Redactor::new();
+        let mut saw_incomplete = false;
+        let mut completed = false;
+        for _ in 0..10 {
+            let report = auto_refresh_within(
+                &batch_project,
+                &batch_config,
+                &mut batch_store,
+                &redactor,
+                false,
+                Duration::from_nanos(1),
+            )
+            .unwrap()
+            .expect("throttle timestamp must not be updated while incomplete");
+            if report.complete {
+                completed = true;
+                break;
+            }
+            saw_incomplete = true;
+            assert!(
+                batch_store
+                    .get_meta(AUTO_REFRESH_META_KEY)
+                    .unwrap()
+                    .is_none(),
+                "incomplete refresh must not record the throttle timestamp"
+            );
+        }
+        assert!(saw_incomplete, "expected at least one partial batch");
+        assert!(completed, "budgeted refresh should complete across calls");
+        assert!(batch_store
+            .get_meta(AUTO_REFRESH_META_KEY)
+            .unwrap()
+            .is_some());
+        // A completed refresh restores normal throttling.
+        assert!(auto_refresh_within(
+            &batch_project,
+            &batch_config,
+            &mut batch_store,
+            &redactor,
+            false,
+            Duration::from_secs(5),
+        )
+        .unwrap()
+        .is_none());
+
+        assert_eq!(
+            indexed_snapshot(&full_store),
+            indexed_snapshot(&batch_store)
+        );
+        assert_eq!(symbol_snapshot(&full_store), symbol_snapshot(&batch_store));
+        assert_eq!(
+            knowledge_snapshot(&full_store, &full_root),
+            knowledge_snapshot(&batch_store, &batch_root)
+        );
+        let refresh_audit = |store: &Store| {
+            store
+                .list_audit(&kern_storage::AuditFilter::default())
+                .unwrap()
+                .into_iter()
+                .find(|entry| entry.action == "project.refresh")
+                .expect("refresh audit entry")
+                .details
+        };
+        assert_eq!(refresh_audit(&full_store), refresh_audit(&batch_store));
+        full_store.close().unwrap();
+        batch_store.close().unwrap();
+    }
+
+    #[test]
+    fn zero_budget_refresh_leaves_database_consistent_and_untouched() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("zero-budget");
+        fs::create_dir_all(&root).unwrap();
+        fixture_project(&root);
+        let project = ProjectPaths::new(&root);
+        let kerns = KernPaths::with_home(tmp.path().join("home"));
+        initialize_project(
+            &project,
+            &kerns,
+            &GlobalConfig::default(),
+            &InitOptions::default(),
+        )
+        .unwrap();
+        let config = ProjectConfig::load(&project.config).unwrap();
+        let mut store = Store::open(&project.db).unwrap();
+        let redactor = Redactor::new();
+
+        let files_before = indexed_snapshot(&store);
+        let symbols_before = symbol_snapshot(&store);
+        let knowledge_before = knowledge_snapshot(&store, &root);
+
+        write(
+            &root,
+            "src/added.ts",
+            "export function added() { return 1; }\n",
+        );
+        write(
+            &root,
+            "src/lib.rs",
+            "pub fn subtract(a: i32, b: i32) -> i32 { a - b }\n",
+        );
+        fs::remove_file(root.join("tests/basic.rs")).unwrap();
+
+        let report = auto_refresh_within(
+            &project,
+            &config,
+            &mut store,
+            &redactor,
+            true,
+            Duration::ZERO,
+        )
+        .unwrap()
+        .expect("enabled refresh with zero budget returns a partial report");
+        assert!(!report.complete);
+        assert_eq!(report.added, 0);
+        assert_eq!(report.updated, 0);
+        assert_eq!(report.removed, 0);
+        assert_eq!(indexed_snapshot(&store), files_before);
+        assert_eq!(symbol_snapshot(&store), symbols_before);
+        assert_eq!(knowledge_snapshot(&store, &root), knowledge_before);
+        assert!(store.get_meta(AUTO_REFRESH_META_KEY).unwrap().is_none());
+        assert_eq!(store.integrity_check().unwrap(), vec!["ok".to_string()]);
+
+        // A later call with budget finishes the same work.
+        let done = auto_refresh_within(
+            &project,
+            &config,
+            &mut store,
+            &redactor,
+            true,
+            Duration::from_secs(30),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(done.complete);
+        assert_eq!(done.added, 1);
+        assert_eq!(done.updated, 1);
+        assert_eq!(done.removed, 1);
+        assert!(store.get_indexed_file("src/added.ts").unwrap().is_some());
+        assert!(store.get_indexed_file("tests/basic.rs").unwrap().is_none());
+        store.close().unwrap();
+    }
+
+    #[test]
+    fn automatic_refresh_gives_up_quickly_when_write_lock_is_busy() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("busy");
+        fs::create_dir_all(&root).unwrap();
+        fixture_project(&root);
+        let project = ProjectPaths::new(&root);
+        let kerns = KernPaths::with_home(tmp.path().join("home"));
+        initialize_project(
+            &project,
+            &kerns,
+            &GlobalConfig::default(),
+            &InitOptions::default(),
+        )
+        .unwrap();
+        let config = ProjectConfig::load(&project.config).unwrap();
+        write(
+            &root,
+            "src/new.ts",
+            "export function fresh() { return 1; }\n",
+        );
+        let mut holder = Store::open(&project.db).unwrap();
+        let mut contender = Store::open(&project.db).unwrap();
+        let redactor = Redactor::new();
+
+        holder
+            .with_immediate_transaction(|_| {
+                let started = std::time::Instant::now();
+                let result = auto_refresh_within(
+                    &project,
+                    &config,
+                    &mut contender,
+                    &redactor,
+                    true,
+                    Duration::from_secs(5),
+                )
+                .unwrap();
+                let elapsed = started.elapsed();
+                assert!(result.is_none(), "busy automatic refresh returns Ok(None)");
+                assert!(
+                    elapsed < Duration::from_secs(2),
+                    "busy automatic refresh waited too long: {elapsed:?}"
+                );
+                assert!(contender.get_indexed_file("src/new.ts").unwrap().is_none());
+                assert!(contender.get_meta(AUTO_REFRESH_META_KEY).unwrap().is_none());
+                Ok(())
+            })
+            .unwrap();
+        contender.close().unwrap();
+        holder.close().unwrap();
+    }
+
+    #[test]
+    fn refresh_detects_same_size_content_edit() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("same-size");
+        fs::create_dir_all(&root).unwrap();
+        fixture_project(&root);
+        let project = ProjectPaths::new(&root);
+        let kerns = KernPaths::with_home(tmp.path().join("home"));
+        initialize_project(
+            &project,
+            &kerns,
+            &GlobalConfig::default(),
+            &InitOptions::default(),
+        )
+        .unwrap();
+        let config = ProjectConfig::load(&project.config).unwrap();
+        let mut store = Store::open(&project.db).unwrap();
+
+        let before = "pub fn add(a: i32, b: i32) -> i32 { a + b }\n";
+        let after = "pub fn sub(a: i32, b: i32) -> i32 { a - b }\n";
+        assert_eq!(
+            before.len(),
+            after.len(),
+            "test edit must keep the file size identical"
+        );
+        let previous = store.get_indexed_file("src/lib.rs").unwrap().unwrap();
+        // Ensure the filesystem timestamp advances even on coarse clocks.
+        std::thread::sleep(Duration::from_millis(10));
+        write(&root, "src/lib.rs", after);
+
+        let report = refresh_project(&project, &config, &mut store).unwrap();
+        assert_eq!(report.added, 0);
+        assert_eq!(report.updated, 1);
+        let current = store.get_indexed_file("src/lib.rs").unwrap().unwrap();
+        assert_eq!(current.size, previous.size);
+        assert_eq!(current.sha256, sha256_hex(after.as_bytes()));
+        assert_ne!(current.sha256, previous.sha256);
+        let symbols = store.list_symbols().unwrap();
+        assert!(symbols
+            .iter()
+            .any(|symbol| symbol.path == "src/lib.rs" && symbol.name == "sub"));
+        assert!(!symbols
+            .iter()
+            .any(|symbol| symbol.path == "src/lib.rs" && symbol.name == "add"));
+        store.close().unwrap();
+    }
+
+    #[test]
+    #[ignore = "timing benchmark; run with cargo test --release -p kern-project -- --ignored --nocapture"]
+    fn timing_two_thousand_typescript_files() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("bench");
+        fs::create_dir_all(&root).unwrap();
+        for index in 0..2000 {
+            let rel = format!("src/mod{:02}/file{index:04}.ts", index % 50);
+            let mut lines = Vec::with_capacity(100);
+            lines.push(format!("// Module {index}"));
+            lines.push(format!(
+                "export interface Item{index} {{ id: number; name: string; value: number; }}"
+            ));
+            lines.push(String::new());
+            for func in 0..4 {
+                lines.push(format!(
+                    "export function compute{index}_{func}(input: Item{index}): number {{"
+                ));
+                lines.push(format!("  const base = input.value + {func} + {index};"));
+                lines.push("  let total = 0;".to_string());
+                for step in 0..15 {
+                    lines.push(format!("  total += base + {step} * {func};"));
+                }
+                lines.push("  return total;".to_string());
+                lines.push("}".to_string());
+                lines.push(String::new());
+            }
+            lines.push(format!("export class Service{index} {{"));
+            lines.push("  constructor(private readonly seed: number) {}".to_string());
+            lines.push(format!(
+                "  run(item: Item{index}): number {{ return compute{index}_0(item) + this.seed; }}"
+            ));
+            lines.push("}".to_string());
+            lines.push(String::new());
+            while lines.len() < 100 {
+                lines.push(format!(
+                    "// padding line {} for module {index}",
+                    lines.len()
+                ));
+            }
+            lines.truncate(100);
+            let path = root.join(&rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, lines.join("\n") + "\n").unwrap();
+        }
+        let project = ProjectPaths::new(&root);
+        let kerns = KernPaths::with_home(tmp.path().join("home"));
+        let started = std::time::Instant::now();
+        initialize_project(
+            &project,
+            &kerns,
+            &GlobalConfig::default(),
+            &InitOptions::default(),
+        )
+        .unwrap();
+        let init_elapsed = started.elapsed();
+        let config = ProjectConfig::load(&project.config).unwrap();
+        let mut store = Store::open(&project.db).unwrap();
+        let started = std::time::Instant::now();
+        let refresh = refresh_project(&project, &config, &mut store).unwrap();
+        let unchanged_elapsed = started.elapsed();
+        assert_eq!(refresh.unchanged, 2000);
+        let started = std::time::Instant::now();
+        let rebuild = rebuild_knowledge(&project, &config, &mut store).unwrap();
+        let rebuild_elapsed = started.elapsed();
+        assert_eq!(rebuild.unchanged, 2000);
+        eprintln!(
+            "timing: init={init_elapsed:?} unchanged_refresh={unchanged_elapsed:?} rebuild={rebuild_elapsed:?}"
+        );
+        store.close().unwrap();
     }
 }
