@@ -34,8 +34,8 @@ expression: events
     },
     "tool_use_id": "toolu_01ABC",
     "output": {
-      "stderr": "",
-      "stdout": "ok"
+      "stdout": "ok",
+      "stderr": ""
     },
     "failed": false
   },

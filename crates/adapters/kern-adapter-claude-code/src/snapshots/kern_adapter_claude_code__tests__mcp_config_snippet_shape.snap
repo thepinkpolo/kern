@@ -5,11 +5,11 @@ expression: "mcp_config_snippet(\"kern\")"
 {
   "mcpServers": {
     "kern": {
+      "type": "stdio",
+      "command": "kern",
       "args": [
         "mcp"
-      ],
-      "command": "kern",
-      "type": "stdio"
+      ]
     }
   }
 }

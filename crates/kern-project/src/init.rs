@@ -48,7 +48,7 @@ pub struct InitOptions {
     pub no_index: bool,
 }
 
-/// Result of [`initialize_project`].
+/// Result of [`initialize_project`] and [`adopt_project`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InitReport {
     pub project_id: String,
@@ -62,6 +62,9 @@ pub struct InitReport {
     pub unknown_gaps: usize,
     pub git: Option<GitSummary>,
     pub exports: Vec<String>,
+    /// True when an existing committed `.kern/config.toml` was adopted
+    /// instead of creating a fresh project configuration.
+    pub adopted: bool,
 }
 
 /// Result of [`refresh_project`] and [`rebuild_knowledge`].
@@ -88,8 +91,11 @@ struct RefreshOutcome {
 /// Creates `.kern/` layout, `.kern/.gitignore`, `.kern/config.toml`, the
 /// SQLite store, initial indexed knowledge and exports, then registers the
 /// project in `kerns.registry()`. Existing application files are never
-/// modified. Fails with [`KernError::AlreadyInitialized`] when `.kern`
-/// already exists (even partially), so an existing installation is never
+/// modified. When `.kern` already exists with a valid `config.toml` but the
+/// database is missing (for example a fresh clone of a repository that
+/// commits `.kern/config.toml`), the existing project is adopted via
+/// [`adopt_project`] instead of failing. An existing database still fails
+/// with [`KernError::AlreadyInitialized`], so an installed project is never
 /// overwritten.
 ///
 /// If registering in the machine registry fails after the project itself was
@@ -102,6 +108,12 @@ pub fn initialize_project(
     options: &InitOptions,
 ) -> Result<InitReport> {
     if project.kern_dir.exists() {
+        if project.db.exists() {
+            return Err(KernError::AlreadyInitialized(project.root.clone()));
+        }
+        if project.config.is_file() {
+            return adopt_project(project, kerns, global, options);
+        }
         return Err(KernError::AlreadyInitialized(project.root.clone()));
     }
     if !project.root.is_dir() {
@@ -210,6 +222,124 @@ pub fn initialize_project(
         unknown_gaps,
         git,
         exports,
+        adopted: false,
+    })
+}
+
+/// Adopt an existing `.kern/config.toml` when operational state is missing.
+///
+/// This is the recovery path for a fresh clone of a repository that commits
+/// `.kern/config.toml`: the configuration bytes are preserved exactly, while
+/// missing directories, `.kern/.gitignore`, the SQLite database, indexed
+/// knowledge, exports and the machine registry entry are created. Fails
+/// without writing anything when the database already exists or when
+/// `config.toml` is missing or invalid.
+pub fn adopt_project(
+    project: &ProjectPaths,
+    kerns: &KernPaths,
+    global: &GlobalConfig,
+    options: &InitOptions,
+) -> Result<InitReport> {
+    if project.db.exists() {
+        return Err(KernError::AlreadyInitialized(project.root.clone()));
+    }
+    if !project.root.is_dir() {
+        return Err(KernError::ProjectNotFound(project.root.clone()));
+    }
+    if !project.kern_dir.is_dir() {
+        return Err(KernError::NotInitialized(project.root.clone()));
+    }
+    if !project.config.is_file() {
+        return Err(KernError::Config(format!(
+            "cannot adopt project at {}: {} is missing",
+            project.root.display(),
+            project.config.display()
+        )));
+    }
+    let config = ProjectConfig::load(&project.config).map_err(|err| {
+        KernError::Config(format!(
+            "cannot adopt project: invalid or unreadable {}: {err}",
+            project.config.display()
+        ))
+    })?;
+    global.validate()?;
+    let redactor =
+        Redactor::from_settings(global.redaction.enabled, &global.redaction.extra_patterns)?;
+    let name = config.effective_name(&project.root);
+
+    for dir in [
+        &project.state_dir,
+        &project.exports_dir,
+        &project.checkpoints_dir,
+        &project.plugins_dir,
+    ] {
+        fs::create_dir_all(dir)?;
+    }
+    if !project.kern_dir.join(".gitignore").exists() {
+        write_kern_gitignore(project)?;
+    }
+
+    let mut store = Store::open(&project.db)?;
+    let project_id = new_id("prj");
+    let created_at = now_rfc3339();
+    store.set_meta("project_id", &project_id)?;
+    store.set_meta("project_name", &name)?;
+    store.set_meta("created_at", &created_at)?;
+    store.set_meta("kern_version", VERSION)?;
+    store.set_meta("schema_version", &kern_storage::SCHEMA_VERSION.to_string())?;
+
+    let (files_indexed, files_skipped, knowledge_created, unknown_gaps, exports) = if options
+        .no_index
+    {
+        let exports = export::export_markdown_with_redactor(project, &store, &config, &redactor)?;
+        (0, 0, 0, 0, exports)
+    } else {
+        let outcome = refresh_inner(project, &config, &mut store, false, None, &redactor)?;
+        (
+            outcome.report.files_indexed_total,
+            outcome.report.files_skipped,
+            outcome.report.knowledge_created,
+            outcome.unknown_gaps,
+            outcome.report.exports,
+        )
+    };
+
+    store.append_audit(&NewAudit::info(
+        "project.adopt",
+        json!({
+            "project_id": project_id,
+            "name": name,
+            "files_indexed": files_indexed,
+            "knowledge_created": knowledge_created,
+            "unknown_gaps": unknown_gaps,
+            "no_index": options.no_index,
+        }),
+    ))?;
+
+    Registry::register_project_in_home(
+        kerns,
+        &project_id,
+        &name,
+        &project.root,
+        Some(&created_at),
+    )?;
+
+    let git = read_git_summary(&project.root).ok().flatten();
+    store.close()?;
+
+    Ok(InitReport {
+        project_id,
+        name,
+        root: project.root.clone(),
+        config_path: project.config.clone(),
+        db_path: project.db.clone(),
+        files_indexed,
+        files_skipped,
+        knowledge_created,
+        unknown_gaps,
+        git,
+        exports,
+        adopted: true,
     })
 }
 
