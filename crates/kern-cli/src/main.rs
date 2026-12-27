@@ -576,6 +576,7 @@ fn cmd_uninstall(json: bool, dir: Option<&Path>, args: UninstallArgs) -> Result<
                     "changed": report.changed,
                     "actions": report.actions,
                     "deleted_files": report.deleted_files,
+                    "warnings": report.warnings,
                 })
             })
             .unwrap_or(Value::Null);
@@ -596,6 +597,9 @@ fn cmd_uninstall(json: bool, dir: Option<&Path>, args: UninstallArgs) -> Result<
         if let Some(report) = &integration_report {
             for action in &report.actions {
                 println!("{action}");
+            }
+            for warning in &report.warnings {
+                println!("warning: {warning}");
             }
         } else if args.keep_integration {
             println!("Kept Kern hooks and MCP entry in harness configs (--keep-integration).");
