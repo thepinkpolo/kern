@@ -14,6 +14,7 @@ use kern_adapter_claude_code::{
 };
 use kern_context::brief::{prompt_brief, session_brief};
 use kern_context::condense::condense_output;
+use kern_context::locate::locate_code;
 use kern_core::config::load_project_config;
 use kern_core::models::{AuditOutcome, NewKnowledge, NewSession, NewUsage, SessionStatus};
 use kern_core::paths::{KernPaths, ProjectPaths};
@@ -254,7 +255,10 @@ fn handle_event(
                 notices.push(format!("Kern saved for future sessions: {title}"));
             }
             notices.extend(context_size_notice(store, session_id)?);
-            let hints: Vec<String> = Vec::new();
+            let hints: Vec<String> = locate_code(&store.list_symbols()?, prompt, MAX_CODE_HINTS)
+                .into_iter()
+                .map(|hint| format!("{}:{} {} {}", hint.path, hint.line, hint.kind, hint.name))
+                .collect();
             let already = store.injected_keys(session_id)?;
             let brief = prompt_brief(store, prompt, &hints, &already)?;
             let mut response = json!({});
@@ -449,6 +453,8 @@ fn handle_event(
 /// Conversation size at which the developer is told what it costs, and the
 /// growth after which they are told again.
 const CONTEXT_NOTICE_TOKENS: u64 = 150_000;
+/// Pointers added to one prompt.
+const MAX_CODE_HINTS: usize = 3;
 /// Saved full logs kept under `.kern/state/outputs/`.
 const MAX_SAVED_OUTPUTS: usize = 50;
 /// A new session only picks up where a recent one ended.

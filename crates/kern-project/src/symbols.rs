@@ -56,17 +56,65 @@ pub fn extract_symbols(path: &str, language: Option<&str>, content: &str) -> Vec
         "markdown" => extract_markdown(content, &mut out),
         _ => {}
     }
+    let lines: Vec<&str> = content.lines().collect();
+    let tests_from = rust_test_module_line(&lines).unwrap_or(i64::MAX);
     out.items
         .into_iter()
         .take(MAX_SYMBOLS_PER_FILE)
         .map(|(line, name, kind)| Symbol {
             path: path.to_string(),
-            terms: symbol_terms(&name, path),
+            terms: format!("{}|{}", symbol_terms(&name, path), doc_text(&lines, line)),
             name,
-            kind: kind.to_string(),
+            kind: if line > tests_from { "test" } else { kind }.to_string(),
             line,
         })
         .collect()
+}
+
+/// 1-based line of the `#[cfg(test)]` attribute that opens a test module.
+fn rust_test_module_line(lines: &[&str]) -> Option<i64> {
+    lines
+        .windows(2)
+        .position(|pair| {
+            pair[0].trim() == "#[cfg(test)]" && pair[1].trim_start().starts_with("mod ")
+        })
+        .map(|index| index as i64 + 1)
+}
+
+const MAX_DOC_CHARS: usize = 240;
+
+/// Comment directly above a definition, or the docstring right below it.
+fn doc_text(lines: &[&str], line: i64) -> String {
+    let index = usize::try_from(line - 1).unwrap_or(0);
+    let mut found: Vec<&str> = Vec::new();
+    for text in lines[..index.min(lines.len())].iter().rev().take(14) {
+        let text = text.trim();
+        let attribute = text.starts_with("#[") || text.starts_with('@');
+        let comment = ["//", "/*", "*", "#", "--"]
+            .iter()
+            .any(|marker| text.starts_with(marker));
+        if attribute {
+            continue;
+        }
+        if !comment {
+            break;
+        }
+        found.push(text);
+    }
+    found.reverse();
+    if found.is_empty() {
+        if let Some(next) = lines.get(index + 1).map(|text| text.trim()) {
+            if next.starts_with("\"\"\"") || next.starts_with("'''") {
+                found.push(next);
+            }
+        }
+    }
+    let text = found
+        .iter()
+        .map(|part| part.trim_matches(|ch: char| "/*#!-\"' ".contains(ch)))
+        .collect::<Vec<_>>()
+        .join(" ");
+    text.chars().take(MAX_DOC_CHARS).collect()
 }
 
 struct Collector {
@@ -1574,6 +1622,18 @@ Intro text.
     }
 
     #[test]
+    fn docs_are_attached_and_rust_tests_are_marked() {
+        let content = "/// Drops expired locks.\n#[must_use]\nfn expire() {}\n\nfn plain() {}\n#[cfg(test)]\nmod tests {\n    fn checks() {}\n}\n";
+        let symbols = extract_symbols("a.rs", Some("rust"), content);
+        assert!(symbols[0].terms.ends_with("|Drops expired locks."));
+        assert!(symbols[1].terms.ends_with('|'));
+        assert_eq!(symbols.last().unwrap().kind, "test");
+        let python = "def load(path):\n    \"\"\"Read settings.\"\"\"\n";
+        let symbols = extract_symbols("a.py", Some("python"), python);
+        assert!(symbols[0].terms.ends_with("|Read settings."));
+    }
+
+    #[test]
     fn terms_split_camel_snake_kebab_digits_and_path_segments() {
         let content = "pub fn acquire_lock_2FA() {}\npub struct HTTPServer {}\n";
         let symbols = extract_symbols(
@@ -1582,7 +1642,11 @@ Intro text.
             content,
         );
         assert_eq!(symbols.len(), 2);
-        let lock_terms: Vec<&str> = symbols[0].terms.split(' ').collect();
+        let lock_terms: Vec<&str> = symbols[0]
+            .terms
+            .split([' ', '|'])
+            .filter(|t| !t.is_empty())
+            .collect();
         for expected in [
             "acquire", "lock", "fa", "crates", "policy", "engine", "src", "store", "rs",
         ] {
@@ -1598,7 +1662,7 @@ Intro text.
         unique.sort_unstable();
         unique.dedup();
         assert_eq!(unique.len(), lock_terms.len(), "terms must be deduplicated");
-        let server_terms: Vec<&str> = symbols[1].terms.split(' ').collect();
+        let server_terms: Vec<&str> = symbols[1].terms.split([' ', '|']).collect();
         assert!(server_terms.contains(&"http"));
         assert!(server_terms.contains(&"server"));
     }

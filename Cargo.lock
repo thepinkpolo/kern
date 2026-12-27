@@ -513,7 +513,6 @@ dependencies = [
  "kern-project",
  "kern-security",
  "kern-storage",
- "regex",
  "serde",
  "serde_json",
  "tempfile",

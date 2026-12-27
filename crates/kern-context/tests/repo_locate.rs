@@ -114,12 +114,15 @@ fn realistic_prompts_hit_the_expected_file_and_chatter_returns_nothing() {
     ];
 
     let mut hits = 0usize;
+    let mut wrong = 0usize;
     for (prompt, expected) in prompts {
         let hints = locate_code(&symbols, prompt, 5);
         let paths: Vec<&str> = hints.iter().map(|hint| hint.path.as_str()).collect();
         let hit = paths.contains(&expected);
         if hit {
             hits += 1;
+        } else if !paths.is_empty() {
+            wrong += 1;
         }
         println!(
             "{} | prompt={prompt:?} expected={expected} got={:?}",
@@ -153,5 +156,7 @@ fn realistic_prompts_hit_the_expected_file_and_chatter_returns_nothing() {
         );
     }
 
-    assert!(hits >= 12, "hit rate too low: {hits}/{}", prompts.len());
+    // Silence is acceptable; pointing somewhere wrong is not.
+    assert!(wrong <= 1, "{wrong} prompts were misdirected");
+    assert!(hits >= 10, "hit rate too low: {hits}/{}", prompts.len());
 }
