@@ -1,5 +1,9 @@
 # Measured Benchmarks and Token Accounting
 
+@@AB@@
+
+# Local performance (v0.2.0)
+
 > **Measured:** 2026-12-20 on Windows 11 (local machine), release binary
 > `kern 0.2.0`, `rustc 1.100.0`. Raw output:
 > [`benchmarks/benchmark.py`](https://github.com/thepinkpolo/kern/blob/main/benchmarks/benchmark.py)
@@ -33,8 +37,8 @@ migrations, tests, config, deploy script and a sensitive `.env` file. It then:
 
 Token estimates use `ceil(bytes / 4)` (explicitly an estimate, not a tokenizer).
 `measured_tokens` is populated only when explicitly reported via
-`kern usage record` / MCP `kern_record_usage`; automatic transcript readers are
-not implemented.
+`kern usage record` / MCP `kern_record_usage`; `kern usage sessions` reads
+transcripts since v0.3.0.
 
 ## Results
 
@@ -111,8 +115,6 @@ What this shows honestly:
   hardware, filesystem cache and antivirus/EDR scanning. An earlier cold run
   after compilation measured a much slower init due to external scanning.
 - Estimates use bytes/4, not a model tokenizer; real tokenizers differ.
-- `measured_tokens` ingestion requires an explicit CLI/MCP report; automatic
-  harness transcript extraction is not implemented.
 - A broader benchmark suite (concurrent sessions, lock contention, large
   repositories, macOS/Linux comparison, storage growth over time) remains in
   the backlog.

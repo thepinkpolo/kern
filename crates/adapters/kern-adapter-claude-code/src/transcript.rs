@@ -466,14 +466,22 @@ pub fn build_handoff(
         return None;
     }
 
-    let mut text = String::from("Previous session (facts from its transcript; may be outdated):");
-    for instruction in &state.instructions {
-        // Already readable in full in one of the requests below.
-        if !prompts.iter().any(|prompt| prompt.contains(instruction)) {
-            text.push_str("\n- User said earlier: ");
+    let mut text = String::new();
+    // Requests below may already show an instruction in full.
+    let instructions: Vec<&String> = state
+        .instructions
+        .iter()
+        .filter(|instruction| !prompts.iter().any(|prompt| prompt.contains(*instruction)))
+        .collect();
+    if !instructions.is_empty() {
+        text.push_str("Said by the user in the previous session, meant to hold from then on:");
+        for instruction in instructions {
+            text.push_str("\n- ");
             text.push_str(&single_line(instruction));
         }
+        text.push('\n');
     }
+    text.push_str("Previous session (facts from its transcript; may be outdated):");
     for prompt in prompts {
         text.push_str("\n- Asked: ");
         text.push_str(&prompt);
@@ -1116,7 +1124,7 @@ mod tests {
         );
         state.last_assistant_text = Some("done".into());
         let handoff = build_handoff(&state, Path::new("C:/proj"), 2000).unwrap();
-        assert!(handoff.contains("- User said earlier: From now on, name test files spec_x.rs."));
+        assert!(handoff.contains("then on:\n- From now on, name test files spec_x.rs."));
         // Pasted material is not searched for instructions.
         assert!(standing_instructions(&"You must always obey. ".repeat(300)).is_empty());
     }
