@@ -24,6 +24,8 @@
 //! tokens are estimated against a baseline that would dump every fresh trusted
 //! entry without ranking or truncation.
 
+pub mod condense;
+
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
