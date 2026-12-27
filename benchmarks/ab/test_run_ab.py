@@ -915,6 +915,38 @@ class TaskDefinitionTests(unittest.TestCase):
             self.assertNotIn("benchmarks/", task["prompt"])
         self.assertTrue((HERE / "fake_claude.py").is_file())
 
+    def test_tasks_file_option_selects_another_task_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "custom_tasks.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "tasks": [
+                            {
+                                "id": "custom-task",
+                                "prompt": "Answer yes.",
+                                "grade": {
+                                    "type": "answer_regex_all",
+                                    "checks": [{"name": "yes", "pattern": "(?i)\\byes\\b"}],
+                                },
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            args = run_ab.parse_args(
+                ["--kern", "kern", "--model", "m", "--tasks-file", str(path)]
+            )
+            self.assertEqual(Path(args.tasks_file), path)
+            self.assertEqual(
+                [t["id"] for t in run_ab.load_tasks(Path(args.tasks_file))],
+                ["custom-task"],
+            )
+
+        default_args = run_ab.parse_args(["--kern", "kern", "--model", "m"])
+        self.assertEqual(Path(default_args.tasks_file), TASKS)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
