@@ -244,7 +244,7 @@ class ParseStreamTests(unittest.TestCase):
         self.assertTrue(parsed["usage_matches_model_usage"])
         self.assertEqual(parsed["model_usage"]["model-x"]["cost_usd"], 0.02)
         self.assertEqual(parsed["result_usage"]["input_tokens"], 300)
-        self.assertEqual(parsed["usage_source"], "stream")
+        self.assertEqual(parsed["usage_source"], "model_usage")
 
     def test_parse_stream_malformed_lines_and_fallback(self) -> None:
         lines = [

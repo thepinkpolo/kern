@@ -316,14 +316,6 @@ def parse_claude_stream(stream_text: str, elapsed_ms: int | None = None) -> dict
     if not final_answer and assistant_text:
         final_answer = "\n".join(assistant_text)
 
-    stream_has_usage = any(stream_usage.values())
-    if (not stream_has_usage) and result_usage and any(result_usage.values()):
-        primary_usage = dict(result_usage)
-        usage_source = "result"
-    else:
-        primary_usage = dict(stream_usage)
-        usage_source = "stream"
-
     result_vs_stream: bool | None = None
     if result_usage is not None:
         result_vs_stream = all(
@@ -345,6 +337,15 @@ def parse_claude_stream(stream_text: str, elapsed_ms: int | None = None) -> dict
         model_vs_stream = all(
             stream_usage[k] == model_total.get(k, 0) for k in stream_usage
         )
+
+    # Streamed messages carry partial output counts, so the harness's own final
+    # totals win: per-model usage (includes side calls), then the result usage.
+    if model_total and any(model_total.values()):
+        primary_usage, usage_source = dict(model_total), "model_usage"
+    elif result_usage and any(result_usage.values()):
+        primary_usage, usage_source = dict(result_usage), "result"
+    else:
+        primary_usage, usage_source = dict(stream_usage), "stream"
 
     tool_call_count = int(sum(tool_calls.values()))
     return {
