@@ -372,7 +372,7 @@ fn doctor_json_reports_health_and_detects_broken_configs() {
     assert!(output.status.success(), "warnings should not fail doctor");
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["summary"]["errors"], 0);
-    assert_eq!(report["project"]["schema_version"], 3);
+    assert_eq!(report["project"]["schema_version"], 4);
     let ids: Vec<&str> = report["diagnostics"]
         .as_array()
         .unwrap()

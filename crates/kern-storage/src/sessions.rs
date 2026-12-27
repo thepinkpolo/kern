@@ -245,6 +245,7 @@ impl Store {
                 [cutoff_ts],
             )
             .map_err(map_sqlite)?;
+        self.prune_orphan_session_state()?;
         Ok(changed)
     }
 }

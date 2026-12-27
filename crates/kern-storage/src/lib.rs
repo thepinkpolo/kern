@@ -11,7 +11,9 @@ mod failures;
 mod files;
 mod knowledge;
 mod schema;
+mod session_state;
 mod sessions;
+mod symbols;
 mod usage;
 
 pub use audit::AuditFilter;
@@ -20,6 +22,7 @@ pub use coordination::TaskFilter;
 pub use failures::{failure_signature, normalize_command, normalize_output};
 pub use knowledge::{KnowledgeCounts, KnowledgeFilter};
 pub use schema::SCHEMA_VERSION;
+pub use symbols::Symbol;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::fs;
@@ -188,6 +191,14 @@ impl Store {
                 .execute_batch(&format!(
                     "BEGIN IMMEDIATE;\n{}\nPRAGMA user_version = 3;\nCOMMIT;",
                     schema::SCHEMA_V3
+                ))
+                .map_err(map_sqlite)?;
+        }
+        if version < 4 {
+            self.conn
+                .execute_batch(&format!(
+                    "BEGIN IMMEDIATE;\n{}\nPRAGMA user_version = 4;\nCOMMIT;",
+                    schema::SCHEMA_V4
                 ))
                 .map_err(map_sqlite)?;
         }

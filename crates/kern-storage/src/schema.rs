@@ -1,5 +1,5 @@
 /// Current schema version written to `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// Migration from v1 to v2: explicitly mark previously implicit derived
 /// knowledge so indexing only replaces reconstruction-owned rows.
@@ -29,6 +29,32 @@ CREATE TABLE IF NOT EXISTS check_runs (
 );
 CREATE INDEX IF NOT EXISTS idx_check_runs_gate_ts ON check_runs(gate, ts);
 CREATE INDEX IF NOT EXISTS idx_check_runs_task_gate ON check_runs(task_id, gate, id);
+"#;
+
+/// Migration from v3 to v4: source symbols for file:line hints, per-session
+/// injection dedupe and per-session measured usage / handoff state.
+pub const SCHEMA_V4: &str = r#"
+CREATE TABLE IF NOT EXISTS symbols (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    path TEXT NOT NULL,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    line INTEGER NOT NULL,
+    terms TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_symbols_path ON symbols(path);
+
+CREATE TABLE IF NOT EXISTS session_injections (
+    session_id TEXT NOT NULL,
+    item_key TEXT NOT NULL,
+    PRIMARY KEY (session_id, item_key)
+);
+
+CREATE TABLE IF NOT EXISTS session_state (
+    session_id TEXT PRIMARY KEY,
+    state TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 "#;
 
 /// Initial schema. Every statement is idempotent so fresh and recovered
