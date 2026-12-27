@@ -34,7 +34,7 @@ live in [Backlog](/backlog).
   native adapters beyond Claude Code, automatic transcript-based usage readers
   and additional benchmarks.
 
-## v0.3.0 — Fewer tokens in real sessions (unreleased)
+## v0.3.0 — Fewer tokens in real sessions (2026-12-27, complete)
 
 - Hints instead of padded prompts, session handoff, condensed logs, measured
   usage per session, reversible integration and an A/B benchmark. See the

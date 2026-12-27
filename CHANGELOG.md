@@ -3,7 +3,7 @@
 All notable changes to Kern are documented in this file. The project follows a
 phase-based roadmap; versions are pre-1.0.
 
-## [0.3.0] — Fewer tokens in real sessions (unreleased)
+## [0.3.0] — Fewer tokens in real sessions (2026-12-27)
 
 ### Changed
 
