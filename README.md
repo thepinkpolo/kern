@@ -72,6 +72,18 @@ registry in `~/.kern`). It never modifies application source, your root
 └── plugins/           # declarative plugin manifests (never executed)
 ```
 
+## Does it save tokens?
+
+Measured with a small model on this repository ([method and limits](docs/benchmarks.md)):
+
+- **Continuing in a new session instead of a long one** used 84-86% fewer
+  weighted tokens when the old session was large (about 142,000 tokens). With
+  Kern the new session still followed rules given earlier (6 of 6 runs, 1 of 6
+  without Kern).
+- **Long build and test output:** 11% fewer.
+- **Single short tasks:** 4.5% fewer, within noise. 48 of 48 passed with and
+  without Kern.
+
 ## What Kern does
 
 | Pillar | What you get today (v0.3.0) |
@@ -201,7 +213,7 @@ details: [docs/architecture.md](docs/architecture.md).
 
 ## Verification and limitations
 
-- **380 automated tests** across 14 crates, including end-to-end CLI, hook and
+- **381 automated tests** across 14 crates, including end-to-end CLI, hook and
   uninstall tests. `cargo clippy --workspace --all-targets --
   -D warnings` and `cargo fmt --all -- --check` are clean.
 - GitHub Actions CI runs fmt (Ubuntu), clippy/tests/release build/install-smoke

@@ -190,6 +190,12 @@ is set it appends one JSON line per invocation with argv, prompt, cwd, and
 layout/env facts for tests. A `.py` path passed to `--claude` is launched with
 the current Python interpreter.
 
+## Longer sessions
+
+`scenarios.py` covers what single prompts cannot show: long command output and
+work that continues in a new session. See its docstring for the scenarios. Held-out
+tasks are in `tasks_heldout.json` (`--tasks-file`); do not tune Kern on them.
+
 ## Failed runs
 
 A run that times out or crashes reports few or no tokens. Its pair is left out

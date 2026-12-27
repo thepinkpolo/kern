@@ -144,8 +144,8 @@
 - [x] A/B benchmark with deterministic grading and confidence intervals.
 - [ ] P1 Measure with larger models and in interactive sessions; so far only a
   small model at low effort was measured.
-- [ ] P1 Log condensing showed no clear saving in the `log` scenario; find out
-  which real outputs it should cover, or simplify it.
+- [ ] P2 The MCP server costs about 500 tokens of context per request and the
+  measured sessions never used it; consider offering fewer tools.
 - [ ] P2 Recognise .NET file writes in PowerShell commands.
 - [ ] P2 `git push --help` asks for approval although it is harmless.
 - [ ] P2 Native adapters for Codex and OpenCode.

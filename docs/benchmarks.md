@@ -1,6 +1,61 @@
 # Measured Benchmarks and Token Accounting
 
-@@AB@@
+## With and without Kern (v0.3.0, 2026-12-27)
+
+Claude Code 2.1 with Claude Haiku 5.5 at low effort on Windows 11, working on
+this repository at commit `3f469eb`. Graded by code, not by a model. "Weighted
+tokens" are `input + 1.25 * cache write + 0.1 * cache read + 5 * output`, which
+follows API price ratios. It is not the formula of any subscription limit.
+
+### Single short tasks
+
+16 tasks, 3 repetitions, 48 pairs, Kern's MCP server loaded.
+
+| Measure | Change with Kern | 95% interval |
+| --- | ---: | --- |
+| Weighted tokens | -4.5% | -9.3% to +0.5% |
+| Model requests | -8.8% | -16.3% to -0.8% |
+| Tasks passed | 48 of 48, both | |
+
+The token saving is small and its interval includes zero. Eight tasks were known
+while the code hints were designed (-5.7%). The other eight were written
+afterwards without knowledge of the hints and were not tuned for (-3.3%). Single
+tasks ranged from -24% to +19%.
+
+### Continuing earlier work
+
+A session does some work, then one more request follows. Three repetitions each.
+
+| Follow-up | Same long session | New session | New session with Kern |
+| --- | ---: | ---: | ---: |
+| Add a test for the last change | 256,085 (3/3) | 39,442 (3/3) | 36,088 (3/3) |
+| Apply a rule given with the last request | 234,746 (3/3) | 41,671 (1/3) | 36,430 (3/3) |
+| Apply a rule given five requests ago | 84,017 (3/3) | 58,289 (0/3) | 60,170 (3/3) |
+
+Weighted tokens of the follow-up, runs that met every check in brackets. The
+long session held about 142,000 tokens in the first two rows and 33,000 in the
+third. Most of the saving comes from starting a new session. Kern's part is that
+the new session still knows what the user said.
+
+### Long command output
+
+`cargo test --workspace` followed by two questions, three repetitions: 182,086
+weighted tokens without Kern, 161,991 with it (-11%). Both reported every count
+and the planted compiler warning in all runs. With short outputs (about 2 KB)
+nothing is condensed, and Kern used 12% more in three repetitions.
+
+### What to know about these numbers
+
+- One small model, one repository, non-interactive sessions. Larger models and
+  long interactive days were not measured. Three repetitions show direction, not
+  a precise size.
+- The rule scenarios first failed with Kern (0/3 and 1/3). The handoff was fixed
+  and measured again; the table shows the fixed version. The other rows and the
+  short tasks were measured before that fix, which changes only the handoff text.
+- Two held-out questions had graders that rejected correct wording. The patterns
+  were corrected after the run and applied to the stored answers of both arms.
+- One earlier run without the MCP server showed -10.8% on the first eight tasks.
+
 
 # Local performance (v0.2.0)
 

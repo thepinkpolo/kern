@@ -23,7 +23,8 @@ phase-based roadmap; versions are pre-1.0.
 - **Code hints:** a local symbol index (schema v4) points a prompt at up to
   three likely definitions, or stays silent. `kern locate` runs the same search.
 - **Handoff:** after `/clear` or in a new session, the agent gets a short,
-  redacted summary of the previous session's requests, answer and files.
+  redacted summary of the previous session's requests, answer and files, and
+  the user's standing instructions ("from now on ...", "bundan sonra ...").
 - **Log condensing:** long successful build, test and install outputs lose only
   recognised routine lines. Every other line is kept and the full log is saved
   under `.kern/state/outputs/`. Outputs that contain a secret are left alone.
