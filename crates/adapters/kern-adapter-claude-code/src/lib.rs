@@ -11,6 +11,8 @@
 //! [`EventKind::Error`] envelope so that installing Kern hooks never breaks
 //! an agent when Claude Code adds new hook events.
 
+pub mod transcript;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
