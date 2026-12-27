@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
-use std::time::UNIX_EPOCH;
+use std::time::{Instant, UNIX_EPOCH};
 
 use globset::{Glob, GlobMatcher};
 use walkdir::WalkDir;
@@ -100,6 +100,8 @@ pub struct ScanOutput {
     /// Number of files or entries skipped (sensitive, binary, oversized,
     /// excluded, unreadable).
     pub skipped: usize,
+    /// New or changed files left unread because the scan ran out of time.
+    pub unread: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -209,7 +211,7 @@ fn is_system_hidden(name: &str) -> bool {
 
 /// Scan the project root and return all indexable text files.
 pub fn scan_project(project: &ProjectPaths, config: &ProjectConfig) -> Result<ScanOutput> {
-    scan_project_inner(project, config, None, true)
+    scan_project_inner(project, config, None, true, None)
 }
 
 /// Incremental scan used by refresh.
@@ -225,8 +227,9 @@ pub(crate) fn scan_project_incremental(
     config: &ProjectConfig,
     existing: &[IndexedFile],
     force_full: bool,
+    deadline: Option<Instant>,
 ) -> Result<ScanOutput> {
-    scan_project_inner(project, config, Some(existing), force_full)
+    scan_project_inner(project, config, Some(existing), force_full, deadline)
 }
 
 fn scan_project_inner(
@@ -234,6 +237,7 @@ fn scan_project_inner(
     config: &ProjectConfig,
     existing: Option<&[IndexedFile]>,
     force_full: bool,
+    deadline: Option<Instant>,
 ) -> Result<ScanOutput> {
     if !project.root.is_dir() {
         return Err(KernError::ProjectNotFound(project.root.clone()));
@@ -308,6 +312,7 @@ fn scan_project_inner(
         });
 
     let mut output = ScanOutput::default();
+    let mut read_any = false;
     for entry in walker {
         let entry = match entry {
             Ok(entry) => entry,
@@ -408,6 +413,14 @@ fn scan_project_inner(
             continue;
         }
 
+        // Reading is the slow part (a cold disk or a virus scanner can take
+        // tens of milliseconds per file). One file is always read, so every
+        // call makes progress.
+        if read_any && deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            output.unread += 1;
+            continue;
+        }
+        read_any = true;
         let bytes = match fs::read(entry.path()) {
             Ok(bytes) => bytes,
             Err(_) => {
@@ -1026,14 +1039,19 @@ mod tests {
             last_indexed_at: "2026-01-01T00:00:00Z".into(),
         };
 
-        let incremental =
-            scan_project_incremental(&project, &config, std::slice::from_ref(&existing), false)
-                .unwrap()
-                .files;
+        let incremental = scan_project_incremental(
+            &project,
+            &config,
+            std::slice::from_ref(&existing),
+            false,
+            None,
+        )
+        .unwrap()
+        .files;
         assert_eq!(incremental[0].sha256, "cached-hash");
         assert_eq!(incremental[0].content, "");
 
-        let forced = scan_project_incremental(&project, &config, &[existing], true)
+        let forced = scan_project_incremental(&project, &config, &[existing], true, None)
             .unwrap()
             .files;
         assert_eq!(forced[0].sha256, file.sha256);

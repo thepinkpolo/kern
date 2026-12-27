@@ -763,7 +763,13 @@ fn refresh_inner_with_budget(
     // Rebuilds and symbol backfills must always read and hash every file; a
     // normal incremental refresh may reuse hashes for unchanged size+mtime.
     let full_scan = force_knowledge || symbols_outdated;
-    let scan = scan_project_incremental(project, config, &existing, full_scan)?;
+    let scan = scan_project_incremental(
+        project,
+        config,
+        &existing,
+        full_scan,
+        budget.map(|budget| started + budget / 2),
+    )?;
     let diff = diff_files(&scan.files, &existing);
     let unchanged = diff.unchanged_files.len();
     let now = now_rfc3339();
@@ -898,6 +904,12 @@ fn refresh_inner_with_budget(
                 counters.unknown_gaps += batch.unknown_gaps;
                 work_done = true;
                 index = end;
+            }
+
+            // Unread files are neither removed nor covered by the backfill, so
+            // nothing below may run on a partial scan.
+            if scan.unread > 0 {
+                return make_outcome(store, &scan, unchanged, &counters, false, Vec::new());
             }
 
             if symbols_outdated {
@@ -1889,7 +1901,7 @@ mod tests {
         let redactor = Redactor::new();
         let mut saw_incomplete = false;
         let mut completed = false;
-        for _ in 0..10 {
+        for _ in 0..500 {
             let report = auto_refresh_within(
                 &batch_project,
                 &batch_config,
@@ -2125,6 +2137,65 @@ mod tests {
         assert!(!symbols
             .iter()
             .any(|symbol| symbol.path == "src/lib.rs" && symbol.name == "add"));
+        store.close().unwrap();
+    }
+
+    #[test]
+    fn a_scan_that_runs_out_of_time_loses_nothing() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("app");
+        fs::create_dir_all(&root).unwrap();
+        for index in 0..5 {
+            fs::write(
+                root.join(format!("f{index}.rs")),
+                format!("fn f{index}() {{}}\n"),
+            )
+            .unwrap();
+        }
+        let project = ProjectPaths::new(&root);
+        let kerns = KernPaths::with_home(tmp.path().join("home"));
+        initialize_project(
+            &project,
+            &kerns,
+            &GlobalConfig::default(),
+            &InitOptions::default(),
+        )
+        .unwrap();
+        let config = ProjectConfig::load(&project.config).unwrap();
+        let mut store = Store::open(&project.db).unwrap();
+        for index in 0..5 {
+            fs::write(
+                root.join(format!("f{index}.rs")),
+                format!("fn new_{index}() {{}}\n"),
+            )
+            .unwrap();
+        }
+        // One nanosecond is always over, so each call reads a single file.
+        let redactor = Redactor::default();
+        for round in 1..=5 {
+            let report = auto_refresh_within(
+                &project,
+                &config,
+                &mut store,
+                &redactor,
+                true,
+                Duration::from_nanos(1),
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!((report.updated, report.removed), (1, 0), "round {round}");
+            assert_eq!(report.files_indexed_total, 5);
+        }
+        let names: Vec<String> = store
+            .list_symbols()
+            .unwrap()
+            .into_iter()
+            .map(|symbol| symbol.name)
+            .collect();
+        assert!(
+            names.iter().all(|name| name.starts_with("new_")),
+            "{names:?}"
+        );
         store.close().unwrap();
     }
 

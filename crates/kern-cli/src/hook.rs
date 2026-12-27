@@ -141,6 +141,10 @@ pub fn run_hook(adapter: &str, dir: Option<&Path>) -> Result<i32> {
             return Ok(0);
         }
     };
+    // A hook must never keep the user waiting for another process.
+    if let Err(err) = store.set_busy_timeout(Duration::from_millis(1000)) {
+        eprintln!("kern hook: cannot set the database timeout: {err}");
+    }
     if let Some(guarded) = guarded {
         let recorded = ensure_session(&store, &envelope, &project)
             .and_then(|session| guarded.record(&store, &session.id));

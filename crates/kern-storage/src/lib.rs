@@ -117,6 +117,13 @@ impl Store {
             .is_ok()
     }
 
+    /// Change how long this connection waits for a locked database.
+    pub fn set_busy_timeout(&mut self, timeout: Duration) -> Result<()> {
+        self.conn.busy_timeout(timeout).map_err(map_sqlite)?;
+        self.busy_timeout = timeout;
+        Ok(())
+    }
+
     /// Run `operation` with a different SQLite busy timeout, restoring the
     /// previous timeout afterwards (even when `operation` fails).
     pub fn with_busy_timeout<T>(
