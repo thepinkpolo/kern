@@ -213,6 +213,257 @@ impl Pattern {
     fn is_match_text(&self, value: &str) -> bool {
         self.loose.iter().any(|matcher| matcher.is_match(value))
     }
+
+    fn is_match_command(&self, value: &str) -> bool {
+        let pattern_tokens: Vec<&str> = self.raw.split_whitespace().collect();
+        // A command pattern containing an absolute-path token (for example
+        // `rm -rf /*`) must interpret that token as a path glob, where `*`
+        // does not cross `/`. Otherwise `rm -rf /*` would match every
+        // absolute path such as `/tmp/build`.
+        if pattern_tokens
+            .iter()
+            .skip(1)
+            .any(|token| token.starts_with('/'))
+        {
+            let value_tokens: Vec<&str> = value.split_whitespace().collect();
+            if pattern_tokens.len() != value_tokens.len() {
+                return false;
+            }
+            return pattern_tokens.iter().zip(value_tokens.iter()).all(
+                |(pattern_token, value_token)| {
+                    if pattern_token.starts_with('/') {
+                        shell_glob_matches(pattern_token, value_token)
+                    } else {
+                        build_matcher(pattern_token, false)
+                            .map(|matcher| matcher.is_match(value_token))
+                            .unwrap_or(false)
+                    }
+                },
+            );
+        }
+        self.is_match_text(value)
+    }
+}
+
+fn shell_glob_matches(pattern: &str, path: &str) -> bool {
+    let pattern_absolute = pattern.starts_with('/');
+    let path_absolute = path.starts_with('/');
+    if pattern_absolute != path_absolute {
+        return false;
+    }
+    let pattern_parts: Vec<&str> = pattern.split('/').filter(|part| !part.is_empty()).collect();
+    let path_parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    match_path_components(&pattern_parts, &path_parts)
+}
+
+fn match_path_components(pattern: &[&str], path: &[&str]) -> bool {
+    let Some((first_pattern, rest_pattern)) = pattern.split_first() else {
+        return path.is_empty();
+    };
+    if *first_pattern == "**" {
+        if match_path_components(rest_pattern, path) {
+            return true;
+        }
+        if let Some((first_path, rest_path)) = path.split_first() {
+            if !first_path.starts_with('.') && match_path_components(pattern, rest_path) {
+                return true;
+            }
+        }
+        return false;
+    }
+    let Some((first_path, rest_path)) = path.split_first() else {
+        return false;
+    };
+    component_glob_matches(first_pattern, first_path)
+        && match_path_components(rest_pattern, rest_path)
+}
+
+fn component_glob_matches(pattern: &str, text: &str) -> bool {
+    if text.starts_with('.') && !pattern.starts_with('.') {
+        return false;
+    }
+    let pattern: Vec<char> = pattern.chars().collect();
+    let text: Vec<char> = text.chars().collect();
+    let mut memo = vec![vec![None; text.len() + 1]; pattern.len() + 1];
+    component_glob_rec(&pattern, &text, 0, 0, &mut memo)
+}
+
+fn component_glob_rec(
+    pattern: &[char],
+    text: &[char],
+    pattern_index: usize,
+    text_index: usize,
+    memo: &mut [Vec<Option<bool>>],
+) -> bool {
+    if let Some(result) = memo[pattern_index][text_index] {
+        return result;
+    }
+    let result = if pattern_index == pattern.len() {
+        text_index == text.len()
+    } else {
+        match pattern[pattern_index] {
+            '*' => {
+                component_glob_rec(pattern, text, pattern_index + 1, text_index, memo)
+                    || (text_index < text.len()
+                        && component_glob_rec(pattern, text, pattern_index, text_index + 1, memo))
+            }
+            '?' => {
+                text_index < text.len()
+                    && component_glob_rec(pattern, text, pattern_index + 1, text_index + 1, memo)
+            }
+            '[' => {
+                if let Some(close_offset) = pattern[pattern_index + 1..]
+                    .iter()
+                    .position(|ch| *ch == ']')
+                {
+                    let close = pattern_index + 1 + close_offset;
+                    let class = &pattern[pattern_index + 1..close];
+                    let matches =
+                        text_index < text.len() && char_class_matches(class, text[text_index]);
+                    matches && component_glob_rec(pattern, text, close + 1, text_index + 1, memo)
+                } else {
+                    text_index < text.len()
+                        && text[text_index] == '['
+                        && component_glob_rec(
+                            pattern,
+                            text,
+                            pattern_index + 1,
+                            text_index + 1,
+                            memo,
+                        )
+                }
+            }
+            literal => {
+                text_index < text.len()
+                    && text[text_index] == literal
+                    && component_glob_rec(pattern, text, pattern_index + 1, text_index + 1, memo)
+            }
+        }
+    };
+    memo[pattern_index][text_index] = Some(result);
+    result
+}
+
+fn char_class_matches(class: &[char], ch: char) -> bool {
+    if let Some((first, rest)) = class.split_first() {
+        let negated = *first == '!' || *first == '^';
+        let mut matched = false;
+        let mut index = 0usize;
+        while index < rest.len() {
+            if index + 2 < rest.len() && rest[index + 1] == '-' {
+                if rest[index] <= ch && ch <= rest[index + 2] {
+                    matched = true;
+                }
+                index += 3;
+            } else {
+                if rest[index] == ch {
+                    matched = true;
+                }
+                index += 1;
+            }
+        }
+        if negated {
+            !matched
+        } else {
+            matched
+        }
+    } else {
+        false
+    }
+}
+
+fn path_has_glob(path: &str) -> bool {
+    path.contains(['*', '?', '['])
+}
+
+fn witness_from_glob(pattern: &str) -> String {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut out = String::new();
+    let mut index = 0usize;
+    while index < chars.len() {
+        match chars[index] {
+            '*' => {
+                while index < chars.len() && chars[index] == '*' {
+                    index += 1;
+                }
+                out.push('x');
+            }
+            '?' => {
+                out.push('x');
+                index += 1;
+            }
+            '[' => {
+                if let Some(close_offset) = chars[index + 1..].iter().position(|ch| *ch == ']') {
+                    index = index + close_offset + 2;
+                    out.push('x');
+                } else {
+                    out.push('[');
+                    index += 1;
+                }
+            }
+            ch => {
+                out.push(ch);
+                index += 1;
+            }
+        }
+    }
+    out
+}
+
+fn push_witness(out: &mut Vec<String>, witness: &str) {
+    let trimmed = witness.trim_end_matches('/');
+    if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+        out.push(trimmed.to_string());
+    }
+}
+
+fn protected_witnesses(pattern: &str) -> Vec<String> {
+    let mut bases: Vec<String> = Vec::new();
+    if let Some(rest) = pattern.strip_prefix("**/") {
+        bases.push(rest.to_string());
+        bases.push(format!("sub/{rest}"));
+    } else {
+        bases.push(pattern.to_string());
+    }
+    let mut out: Vec<String> = Vec::new();
+    for base in bases {
+        if let Some(prefix) = base.strip_suffix("/**") {
+            let directory = witness_from_glob(prefix);
+            push_witness(&mut out, &directory);
+        }
+        let witness = witness_from_glob(&base);
+        push_witness(&mut out, &witness);
+    }
+    out
+}
+
+fn glob_target_may_match_protected(pattern: &Pattern, path: &str) -> bool {
+    // A bare `*` is intentionally allowed outside the root: it does not name
+    // any protected file specifically, unlike `.env*`.
+    if path == "*" {
+        return false;
+    }
+    let witnesses = protected_witnesses(&pattern.raw);
+    if witnesses
+        .iter()
+        .any(|witness| shell_glob_matches(path, witness))
+    {
+        return true;
+    }
+    if let Some(rest) = pattern.raw.strip_prefix("**/") {
+        let rest_witnesses = protected_witnesses(rest);
+        let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+        for start in 0..parts.len() {
+            let suffix = parts[start..].join("/");
+            if rest_witnesses
+                .iter()
+                .any(|witness| shell_glob_matches(&suffix, witness))
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn build_matcher(pattern: &str, literal_separator: bool) -> Result<GlobMatcher> {
@@ -379,7 +630,7 @@ impl PolicyEngine {
                     }
                 }
                 for pattern in &self.restricted_commands {
-                    if matches_any(pattern, &targets.variants, false) {
+                    if matches_any_command(pattern, &targets.variants) {
                         matched.push(MatchedRule {
                             rule_id: RULE_RESTRICTED_COMMANDS.to_string(),
                             description: "Command is restricted".to_string(),
@@ -389,7 +640,7 @@ impl PolicyEngine {
                     }
                 }
                 for pattern in &self.approval_commands {
-                    if matches_any(pattern, &targets.variants, false) {
+                    if matches_any_command(pattern, &targets.variants) {
                         matched.push(MatchedRule {
                             rule_id: RULE_APPROVAL_COMMANDS.to_string(),
                             description: "Command requires explicit approval".to_string(),
@@ -522,9 +773,36 @@ fn compile_rule(rule: &PolicyRule) -> Result<CompiledRule> {
 /// Whether `pattern` protects `path`. A `dir/**` pattern also protects `dir`
 /// itself, because deleting or moving the directory takes its contents along.
 fn protects(pattern: &Pattern, path: &str) -> bool {
+    if is_exempt_protected_path(pattern, path) {
+        return false;
+    }
+    if path_has_glob(path) {
+        return glob_target_may_match_protected(pattern, path);
+    }
     pattern.is_match_path(path)
         || (pattern.raw.ends_with("/**")
             && pattern.is_match_path(&format!("{}/_", path.trim_end_matches('/'))))
+}
+
+/// Safe files that the broad default wildcard patterns mention but should not
+/// lock down: documented env templates and git's transient index lock file.
+fn is_exempt_protected_path(pattern: &Pattern, path: &str) -> bool {
+    let normalized = path.trim_end_matches('/');
+    let file_name = normalized.rsplit('/').next().unwrap_or(normalized);
+    if matches!(pattern.raw.as_str(), ".env.*" | "**/.env.*")
+        && matches!(
+            file_name,
+            ".env.example" | ".env.template" | ".env.dist" | ".env.sample"
+        )
+    {
+        return true;
+    }
+    if matches!(pattern.raw.as_str(), ".git/**" | "**/.git/**")
+        && (normalized == ".git/index.lock" || normalized.ends_with("/.git/index.lock"))
+    {
+        return true;
+    }
+    false
 }
 
 fn matches_any(pattern: &Pattern, variants: &[String], path_semantics: bool) -> bool {
@@ -535,6 +813,12 @@ fn matches_any(pattern: &Pattern, variants: &[String], path_semantics: bool) -> 
             pattern.is_match_text(variant)
         }
     })
+}
+
+fn matches_any_command(pattern: &Pattern, variants: &[String]) -> bool {
+    variants
+        .iter()
+        .any(|variant| pattern.is_match_command(variant))
 }
 
 fn rules_with_effect(matched: &[MatchedRule], effect: RuleEffect) -> Vec<&MatchedRule> {
@@ -633,19 +917,20 @@ fn collect_command_variants(raw: &str, depth: usize, out: &mut Vec<String>) {
     if depth > MAX_COMMAND_DEPTH {
         return;
     }
-    let collapsed = collapse_whitespace(raw);
+    let cleaned_raw = strip_shell_comments(raw);
+    let collapsed = collapse_whitespace(&cleaned_raw);
     if collapsed.is_empty() {
         return;
     }
     push_unique(out, &collapsed);
 
-    for inner in extract_nested_commands(raw) {
+    for inner in extract_nested_commands(&cleaned_raw) {
         collect_command_variants(&inner, depth + 1, out);
     }
 
-    for segment in split_shell_segments(raw) {
+    for segment in split_shell_segments(&cleaned_raw) {
         push_unique(out, &segment);
-        let tokens = shell_tokens(&segment);
+        let tokens = sanitize_shell_tokens(shell_tokens(&segment));
         if tokens.is_empty() {
             continue;
         }
@@ -658,17 +943,140 @@ fn collect_command_variants(raw: &str, depth: usize, out: &mut Vec<String>) {
             }
             let next = strip_one_wrapper(&current);
             match next {
-                Some(next) if next != current => current = next,
+                Some(next) if next != current => current = sanitize_shell_tokens(next),
                 _ => break,
             }
         }
     }
 }
 
+/// Strip shell comments (`#` at the start of a word, outside quotes) while
+/// preserving newlines so later line-oriented processing still works.
+pub(crate) fn strip_shell_comments(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut out = String::with_capacity(raw.len());
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut previous: Option<char> = None;
+    let mut index = 0usize;
+    while index < chars.len() {
+        let ch = chars[index];
+        if escaped {
+            out.push(ch);
+            previous = Some(ch);
+            escaped = false;
+            index += 1;
+            continue;
+        }
+        if quote == Some('\'') {
+            out.push(ch);
+            previous = Some(ch);
+            if ch == '\'' {
+                quote = None;
+            }
+            index += 1;
+            continue;
+        }
+        if ch == '\\' && quote != Some('\'') {
+            out.push(ch);
+            previous = Some(ch);
+            escaped = true;
+            index += 1;
+            continue;
+        }
+        if let Some(active) = quote {
+            out.push(ch);
+            previous = Some(ch);
+            if ch == active {
+                quote = None;
+            }
+            index += 1;
+            continue;
+        }
+        if ch == '\'' || ch == '"' {
+            quote = Some(ch);
+            out.push(ch);
+            previous = Some(ch);
+            index += 1;
+            continue;
+        }
+        let at_word_start = match previous {
+            None => true,
+            Some(prev) => {
+                prev.is_whitespace()
+                    || matches!(prev, ';' | '&' | '|' | '(' | ')' | '{' | '}' | '<' | '>')
+            }
+        };
+        if ch == '#' && at_word_start {
+            while index < chars.len() && chars[index] != '\n' {
+                index += 1;
+            }
+            continue;
+        }
+        out.push(ch);
+        previous = Some(ch);
+        index += 1;
+    }
+    out
+}
+
+const SHELL_PREFIX_WORDS: &[&str] = &[
+    "if", "then", "elif", "else", "fi", "for", "while", "until", "do", "done", "case", "esac",
+    "select", "time", "!", "{", "}", "(", ")", "function",
+];
+
+/// Normalize shell grouping/control-flow noise out of a token list so commands
+/// like `(rm .env)`, `{ rm .env; }` and `if true; then rm .env; fi` are still
+/// recognized by their leading executable.
+pub(crate) fn sanitize_shell_tokens(mut tokens: Vec<String>) -> Vec<String> {
+    for token in &mut tokens {
+        if token == "{}" {
+            continue;
+        }
+        while token.starts_with('(') || token.starts_with('{') {
+            token.remove(0);
+        }
+        while token.ends_with(')') {
+            token.pop();
+        }
+    }
+    tokens.retain(|token| !token.is_empty() && token != "}" && token != ")");
+    while tokens
+        .first()
+        .is_some_and(|first| SHELL_PREFIX_WORDS.contains(&first.as_str()))
+    {
+        tokens.remove(0);
+    }
+    tokens
+}
+
 /// Split a raw command line into quote-aware segments on `&&`, `||`, `;`,
 /// `|`, background `&` and newlines. Separators inside quotes are preserved.
 fn split_shell_segments(raw: &str) -> Vec<String> {
-    let mut segments: Vec<String> = Vec::new();
+    split_shell_segments_tagged(raw)
+        .into_iter()
+        .map(|(_, segment)| segment)
+        .collect()
+}
+
+pub(crate) fn split_shell_pipeline_groups(raw: &str) -> Vec<Vec<String>> {
+    let mut groups: Vec<Vec<String>> = Vec::new();
+    let mut group: Vec<String> = Vec::new();
+    for (ends_with_pipe, segment) in split_shell_segments_tagged(raw) {
+        group.push(segment);
+        if !ends_with_pipe {
+            groups.push(std::mem::take(&mut group));
+        }
+    }
+    if !group.is_empty() {
+        groups.push(group);
+    }
+    groups
+}
+
+/// Returns `(is_pipeline_separator, segment)` in source order.
+fn split_shell_segments_tagged(raw: &str) -> Vec<(bool, String)> {
+    let mut segments: Vec<(bool, String)> = Vec::new();
     let mut current = String::new();
     let mut chars = raw.chars().peekable();
     let mut quote: Option<char> = None;
@@ -704,6 +1112,7 @@ fn split_shell_segments(raw: &str) -> Vec<String> {
             continue;
         }
         let mut separator = false;
+        let mut is_pipe = false;
         match ch {
             '&' => {
                 if chars.peek() == Some(&'&') {
@@ -721,11 +1130,12 @@ fn split_shell_segments(raw: &str) -> Vec<String> {
             '|' => {
                 if current.trim_end().ends_with('>') {
                     // `>|` is a clobbering redirection, not a pipeline.
-                } else {
-                    if chars.peek() == Some(&'|') {
-                        chars.next();
-                    }
+                } else if chars.peek() == Some(&'|') {
+                    chars.next();
                     separator = true;
+                } else {
+                    separator = true;
+                    is_pipe = true;
                 }
             }
             ';' | '\n' | '\r' => separator = true,
@@ -734,7 +1144,7 @@ fn split_shell_segments(raw: &str) -> Vec<String> {
         if separator {
             let cleaned = collapse_whitespace(&current);
             if !cleaned.is_empty() {
-                segments.push(cleaned);
+                segments.push((is_pipe, cleaned));
             }
             current.clear();
         } else {
@@ -743,7 +1153,7 @@ fn split_shell_segments(raw: &str) -> Vec<String> {
     }
     let cleaned = collapse_whitespace(&current);
     if !cleaned.is_empty() {
-        segments.push(cleaned);
+        segments.push((false, cleaned));
     }
     segments
 }
@@ -893,7 +1303,7 @@ fn git_subcommand_tokens(tokens: &[String]) -> Option<Vec<String>> {
 fn rm_target_is_root_like(target: &str) -> bool {
     let trimmed = target.trim().trim_end_matches('*');
     let lower = trimmed.to_ascii_lowercase();
-    if matches!(trimmed, "/" | "//" | "/." | "/..") {
+    if matches!(trimmed, "/" | "//" | "/." | "/.." | "." | "./" | "./.") {
         return true;
     }
     if lower.starts_with("~/") {
@@ -904,6 +1314,14 @@ fn rm_target_is_root_like(target: &str) -> bool {
         let rest = &lower[2..];
         rest.is_empty() || rest == "/" || rest == "\\"
     }
+}
+
+fn rm_target_is_home_like(target: &str) -> bool {
+    let trimmed = target.trim().trim_end_matches('/');
+    matches!(
+        trimmed,
+        "~" | "~/*" | "$HOME" | "${HOME}" | "$HOME/*" | "${HOME}/*"
+    )
 }
 
 fn canonical_rm_variant(tokens: &[String]) -> Option<String> {
@@ -941,10 +1359,7 @@ fn canonical_rm_variant(tokens: &[String]) -> Option<String> {
         return None;
     }
     let root = targets.iter().any(|target| rm_target_is_root_like(target));
-    let home = targets.iter().any(|target| {
-        let t = target.trim();
-        matches!(t, "~" | "~/*" | "~/" | "$HOME" | "${HOME}" | "$HOME/*")
-    });
+    let home = targets.iter().any(|target| rm_target_is_home_like(target));
     if root {
         Some("rm -rf /".to_string())
     } else if home {
@@ -1460,6 +1875,134 @@ mod tests {
                 decision.matched_rules.is_empty(),
                 "expected no matched rules for `{command}`, got {decision:?}"
             );
+        }
+    }
+
+    #[test]
+    fn hardened_shell_guard_verdicts_with_default_policy() {
+        let engine = PolicyEngine::new(&PolicySection::default()).unwrap();
+
+        let allowed = [
+            "rm -rf /tmp/build",
+            "rm -rf /home/me/proj/target",
+            "rm -rf \"C:/work/x/target\"",
+            "touch .env.example",
+            "echo FOO= >> .env.example",
+            "mv .env.example .env.sample",
+            "echo x > .env.template",
+            "echo x > .env.dist",
+            "rm -f .git/index.lock",
+            "ls # > .env",
+            "echo ok # ; rm -rf /",
+            "echo foo#bar",
+            "echo hi # rm .env",
+            "rm -rf .gitlab",
+            "rm -rf *",
+            "git rm --cached .env",
+            "git clean -n",
+            "cat .env",
+            "git commit -m \"remove .env; rm .env\"",
+            "cat <<EOF\nrm .env\nEOF\n",
+            "cargo test 2>&1 | tail",
+            "awk '$1 > 3' f",
+            "node -e \"a => b\"",
+            "diff <(a) <(b)",
+            "git add . && git status",
+            "rm -rf node_modules dist",
+            "find . -name \"*.tmp\" -delete",
+            "curl https://x/.env.example",
+            "docker run --env-file .env x",
+        ];
+        for command in allowed {
+            let decision = evaluate(&engine, ActionKind::Command, command);
+            assert_eq!(
+                decision.effect,
+                Effect::Allow,
+                "expected allow for `{command}`, got {decision:?}"
+            );
+        }
+
+        let denied = [
+            "find . -name .env -delete",
+            "find . -name \".env*\" -exec rm {} \\;",
+            "git checkout -- .env",
+            "git restore .env",
+            "git rm .env",
+            "(rm .env)",
+            "{ rm .env; }",
+            "if true; then rm .env; fi",
+            "for f in a; do rm .env; done",
+            "curl -o .env URL",
+            "curl --output .env URL",
+            "wget -O .env URL",
+            "dd if=x of=.env",
+            "perl -pi -e s/a/b/ .env",
+            "rm .env*",
+            "rm -rf .",
+            "rm -rf ./",
+            "rm -rf $HOME",
+            "rm -rf $HOME/",
+            "rm -rf \"${HOME}\"",
+            "rm -rf ~/",
+            "Get-ChildItem -Filter .env | Remove-Item",
+            "Remove-Item -Recurse -Force $env:USERPROFILE",
+            "Remove-Item -Recurse -Force $HOME",
+            "Remove-Item .env*",
+            "cp .env.example .env",
+            "rm -rf .git",
+            "mv .git x",
+            "rm -rf ~",
+            "rm -rf /",
+            "echo foo#bar > .env",
+        ];
+        for command in denied {
+            let decision = evaluate(&engine, ActionKind::Command, command);
+            assert_eq!(
+                decision.effect,
+                Effect::Deny,
+                "expected deny for `{command}`, got {decision:?}"
+            );
+        }
+
+        for command in ["git clean -fdx", "git clean -xfd", "git reset --hard"] {
+            let decision = evaluate(&engine, ActionKind::Command, command);
+            assert_eq!(
+                decision.effect,
+                Effect::RequireApproval,
+                "expected approval for `{command}`, got {decision:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn env_example_templates_are_writable_but_real_env_files_are_protected() {
+        let engine = PolicyEngine::new(&PolicySection::default()).unwrap();
+        for path in [
+            ".env.example",
+            ".env.template",
+            ".env.dist",
+            ".env.sample",
+            "config/.env.example",
+            "nested/.env.template",
+        ] {
+            for kind in [ActionKind::FileWrite, ActionKind::FileDelete] {
+                let decision = evaluate(&engine, kind, path);
+                assert_eq!(
+                    decision.effect,
+                    Effect::Allow,
+                    "expected allow for {kind} `{path}`, got {decision:?}"
+                );
+            }
+        }
+        for path in [".env", ".env.local", ".env.production", "config/.env"] {
+            for kind in [ActionKind::FileWrite, ActionKind::FileDelete] {
+                let decision = evaluate(&engine, kind, path);
+                assert_eq!(
+                    decision.effect,
+                    Effect::Deny,
+                    "expected deny for {kind} `{path}`, got {decision:?}"
+                );
+            }
         }
     }
 

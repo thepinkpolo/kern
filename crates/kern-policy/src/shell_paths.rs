@@ -12,7 +12,8 @@ use kern_core::action::normalize_rel_path;
 
 use super::{
     executable_basename, extract_nested_commands, push_unique, rm_target_is_root_like,
-    shell_wrapped_inner, split_shell_segments, strip_one_wrapper, MAX_COMMAND_DEPTH,
+    sanitize_shell_tokens, shell_wrapped_inner, split_shell_pipeline_groups, strip_one_wrapper,
+    strip_shell_comments, MAX_COMMAND_DEPTH,
 };
 
 /// Extract normalized project-relative paths that `raw` writes or deletes.
@@ -54,7 +55,8 @@ fn collect_write_paths(raw: &str, depth: usize, out: &mut Vec<String>) {
     if depth > MAX_COMMAND_DEPTH {
         return;
     }
-    let cleaned = strip_heredoc_bodies(raw);
+    let without_comments = strip_shell_comments(raw);
+    let cleaned = strip_heredoc_bodies(&without_comments);
     if cleaned.trim().is_empty() {
         return;
     }
@@ -63,24 +65,35 @@ fn collect_write_paths(raw: &str, depth: usize, out: &mut Vec<String>) {
         collect_write_paths(&inner, depth + 1, out);
     }
 
-    for segment in split_shell_segments(&cleaned) {
-        extract_redirection_targets(&segment, out);
-        let mut current = path_tokens(&segment);
-        while !current.is_empty() {
-            extract_paths_from_tokens(&current, out);
-            if let Some(inner) = shell_wrapped_inner(&current) {
-                collect_write_paths(&inner, depth + 1, out);
+    for group in split_shell_pipeline_groups(&cleaned) {
+        let mut piped_inputs: Vec<String> = Vec::new();
+        for segment in &group {
+            extract_redirection_targets(segment, out);
+            let mut current = sanitize_shell_tokens(path_tokens(segment));
+            if let Some(first) = current.first() {
+                let command = executable_basename(first);
+                if is_ps_enumerator(&command) {
+                    piped_inputs.extend(extract_ps_enumerator_paths(&current[1..]));
+                }
             }
-            match strip_one_wrapper(&current) {
-                Some(next) if next != current => current = next,
-                _ => break,
+            while !current.is_empty() {
+                extract_paths_from_tokens(&current, &piped_inputs, out);
+                if let Some(inner) = shell_wrapped_inner(&current) {
+                    collect_write_paths(&inner, depth + 1, out);
+                }
+                match strip_one_wrapper(&current) {
+                    Some(next) if next != current => {
+                        current = sanitize_shell_tokens(next);
+                    }
+                    _ => break,
+                }
             }
         }
     }
 }
 
 fn normalize_extracted_path(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
+    let trimmed = raw.trim().trim_end_matches(')');
     if trimmed.is_empty() || trimmed == "-" || is_null_device(trimmed) {
         return None;
     }
@@ -419,7 +432,7 @@ fn extract_redirection_targets(segment: &str, out: &mut Vec<String>) {
     }
 }
 
-fn extract_paths_from_tokens(tokens: &[String], out: &mut Vec<String>) {
+fn extract_paths_from_tokens(tokens: &[String], piped_inputs: &[String], out: &mut Vec<String>) {
     let Some(first) = tokens.first() else {
         return;
     };
@@ -468,9 +481,15 @@ fn extract_paths_from_tokens(tokens: &[String], out: &mut Vec<String>) {
             }
         }
         "sed" => extract_sed_paths(args, out),
+        "perl" => extract_perl_paths(args, out),
+        "curl" => extract_curl_paths(args, out),
+        "wget" => extract_wget_paths(args, out),
+        "dd" => extract_dd_paths(args, out),
+        "find" => extract_find_paths(args, out),
+        "git" => extract_git_paths(args, out),
         _ => {
             if let Some(kind) = ps_command_kind(&command) {
-                extract_ps_command_paths(kind, args, out);
+                extract_ps_command_paths(kind, args, piped_inputs, out);
             }
         }
     }
@@ -554,6 +573,429 @@ fn extract_sed_paths(args: &[String], out: &mut Vec<String>) {
             out.push(path);
         }
     }
+}
+
+fn extract_perl_paths(args: &[String], out: &mut Vec<String>) {
+    let mut in_place = false;
+    let mut has_script_option = false;
+    let mut positionals: Vec<String> = Vec::new();
+    let mut end_of_options = false;
+    let mut index = 0usize;
+
+    while index < args.len() {
+        let token = &args[index];
+        if end_of_options {
+            positionals.push(token.clone());
+            index += 1;
+            continue;
+        }
+        if token == "--" {
+            end_of_options = true;
+            index += 1;
+            continue;
+        }
+        if let Some(rest) = token.strip_prefix("--") {
+            let name = rest.split('=').next().unwrap_or(rest);
+            match name {
+                "in-place" => in_place = true,
+                "eval" => {
+                    has_script_option = true;
+                    if !rest.contains('=') {
+                        index += 1;
+                    }
+                }
+                _ => {}
+            }
+            index += 1;
+            continue;
+        }
+        if token.starts_with('-') && token.len() > 1 {
+            let chars: Vec<char> = token[1..].chars().collect();
+            let mut j = 0usize;
+            while j < chars.len() {
+                match chars[j] {
+                    'i' => {
+                        in_place = true;
+                        break;
+                    }
+                    'e' | 'E' => {
+                        has_script_option = true;
+                        if j + 1 >= chars.len() {
+                            index += 1;
+                        }
+                        break;
+                    }
+                    'M' | 'm' | 'I' | 'x' => {
+                        if j + 1 >= chars.len() {
+                            index += 1;
+                        }
+                        break;
+                    }
+                    _ => j += 1,
+                }
+            }
+            index += 1;
+            continue;
+        }
+        positionals.push(token.clone());
+        index += 1;
+    }
+
+    if in_place {
+        let skip = usize::from(!has_script_option);
+        for path in positionals.into_iter().skip(skip) {
+            out.push(path);
+        }
+    }
+}
+
+fn extract_curl_paths(args: &[String], out: &mut Vec<String>) {
+    let mut index = 0usize;
+    while index < args.len() {
+        let token = &args[index];
+        if token == "-o" || token == "--output" {
+            if let Some(value) = args.get(index + 1) {
+                out.push(value.clone());
+                index += 2;
+                continue;
+            }
+        } else if let Some(value) = token.strip_prefix("--output=") {
+            if !value.is_empty() {
+                out.push(value.to_string());
+            }
+        } else if token.starts_with('-') && !token.starts_with("--") && token.len() > 1 {
+            let chars: Vec<char> = token[1..].chars().collect();
+            let mut j = 0usize;
+            while j < chars.len() {
+                let ch = chars[j];
+                if ch == 'o' {
+                    if j + 1 < chars.len() {
+                        let value: String = chars[j + 1..].iter().collect();
+                        if !value.is_empty() {
+                            out.push(value);
+                        }
+                    } else if let Some(value) = args.get(index + 1) {
+                        out.push(value.clone());
+                        index += 1;
+                    }
+                    break;
+                }
+                if matches!(
+                    ch,
+                    'd' | 'F'
+                        | 'H'
+                        | 'X'
+                        | 'T'
+                        | 'u'
+                        | 'A'
+                        | 'e'
+                        | 'b'
+                        | 'c'
+                        | 'C'
+                        | 'D'
+                        | 'E'
+                        | 'K'
+                        | 'm'
+                        | 'r'
+                        | 'w'
+                        | 'x'
+                        | 'y'
+                        | 'Y'
+                        | 'z'
+                        | 'Q'
+                ) {
+                    if j + 1 >= chars.len() {
+                        index += 1;
+                    }
+                    break;
+                }
+                j += 1;
+            }
+        }
+        index += 1;
+    }
+}
+
+fn extract_wget_paths(args: &[String], out: &mut Vec<String>) {
+    let mut index = 0usize;
+    while index < args.len() {
+        let token = &args[index];
+        if token == "-O" || token == "--output-document" {
+            if let Some(value) = args.get(index + 1) {
+                out.push(value.clone());
+                index += 2;
+                continue;
+            }
+        } else if let Some(value) = token.strip_prefix("--output-document=") {
+            if !value.is_empty() {
+                out.push(value.to_string());
+            }
+        } else if token.starts_with('-') && !token.starts_with("--") && token.len() > 1 {
+            let chars: Vec<char> = token[1..].chars().collect();
+            let mut j = 0usize;
+            while j < chars.len() {
+                let ch = chars[j];
+                if ch == 'O' {
+                    if j + 1 < chars.len() {
+                        let value: String = chars[j + 1..].iter().collect();
+                        if !value.is_empty() {
+                            out.push(value);
+                        }
+                    } else if let Some(value) = args.get(index + 1) {
+                        out.push(value.clone());
+                        index += 1;
+                    }
+                    break;
+                }
+                if matches!(
+                    ch,
+                    'o' | 'a'
+                        | 'P'
+                        | 'e'
+                        | 'i'
+                        | 'B'
+                        | 't'
+                        | 'T'
+                        | 'w'
+                        | 'Q'
+                        | 'l'
+                        | 'A'
+                        | 'R'
+                        | 'D'
+                        | 'I'
+                        | 'X'
+                        | 'U'
+                        | 'Y'
+                ) {
+                    if j + 1 >= chars.len() {
+                        index += 1;
+                    }
+                    break;
+                }
+                j += 1;
+            }
+        }
+        index += 1;
+    }
+}
+
+fn extract_dd_paths(args: &[String], out: &mut Vec<String>) {
+    for token in args {
+        if let Some(value) = token.strip_prefix("of=") {
+            if !value.is_empty() {
+                out.push(value.to_string());
+            }
+        }
+    }
+}
+
+fn extract_git_paths(args: &[String], out: &mut Vec<String>) {
+    let mut index = 0usize;
+    while index < args.len() {
+        let token = &args[index];
+        if !token.starts_with('-') {
+            break;
+        }
+        let takes_value = matches!(
+            token.as_str(),
+            "-C" | "-c"
+                | "--git-dir"
+                | "--work-tree"
+                | "--namespace"
+                | "--config-env"
+                | "--super-prefix"
+                | "--exec-path"
+        );
+        index += 1;
+        if takes_value && index < args.len() {
+            index += 1;
+        }
+    }
+    let Some(subcommand) = args.get(index) else {
+        return;
+    };
+    let rest = &args[index + 1..];
+    match subcommand.as_str() {
+        "checkout" => {
+            out.extend(collect_git_positionals(
+                rest,
+                &["-b", "-B", "--orphan", "--conflict", "--pathspec-from-file"],
+            ));
+        }
+        "restore" => {
+            out.extend(collect_git_positionals(
+                rest,
+                &["--source", "-s", "--conflict", "--pathspec-from-file"],
+            ));
+        }
+        "rm" => {
+            if rest.iter().any(|token| token == "--cached") {
+                return;
+            }
+            out.extend(collect_git_positionals(rest, &["--pathspec-from-file"]));
+        }
+        _ => {}
+    }
+}
+
+fn collect_git_positionals(args: &[String], value_options: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut index = 0usize;
+    while index < args.len() {
+        let token = &args[index];
+        if token == "--" {
+            out.extend(args[index + 1..].iter().cloned());
+            break;
+        }
+        if token.starts_with('-') && token != "-" {
+            if value_options.contains(&token.as_str()) {
+                index += 2;
+                continue;
+            }
+            index += 1;
+            continue;
+        }
+        out.push(token.clone());
+        index += 1;
+    }
+    out
+}
+
+fn extract_find_paths(args: &[String], out: &mut Vec<String>) {
+    let mut index = 0usize;
+    while index < args.len() {
+        let token = &args[index];
+        if matches!(token.as_str(), "-H" | "-L" | "-P") || token.starts_with("-O") {
+            index += 1;
+            continue;
+        }
+        if token == "-D" {
+            index += 2;
+            continue;
+        }
+        break;
+    }
+
+    let mut roots: Vec<String> = Vec::new();
+    while index < args.len() {
+        let token = &args[index];
+        if token.starts_with('-') || matches!(token.as_str(), "!" | "(" | ")" | ",") {
+            break;
+        }
+        roots.push(token.clone());
+        index += 1;
+    }
+    if roots.is_empty() {
+        roots.push(".".to_string());
+    }
+
+    let mut name_patterns: Vec<String> = Vec::new();
+    let mut path_patterns: Vec<String> = Vec::new();
+    let mut has_delete = false;
+    let mut exec_chunks: Vec<Vec<String>> = Vec::new();
+    while index < args.len() {
+        let token = args[index].as_str();
+        match token {
+            "-name" | "-iname" => {
+                if let Some(value) = args.get(index + 1) {
+                    name_patterns.push(value.clone());
+                    index += 2;
+                    continue;
+                }
+            }
+            "-path" | "-ipath" | "-wholename" | "-iwholename" | "-regex" | "-iregex" => {
+                if let Some(value) = args.get(index + 1) {
+                    path_patterns.push(value.clone());
+                    index += 2;
+                    continue;
+                }
+            }
+            "-delete" => {
+                has_delete = true;
+            }
+            "-exec" | "-execdir" | "-ok" | "-okdir" => {
+                index += 1;
+                let mut chunk: Vec<String> = Vec::new();
+                while index < args.len() {
+                    let current = &args[index];
+                    if matches!(current.as_str(), ";" | "\\;" | "+") {
+                        index += 1;
+                        break;
+                    }
+                    chunk.push(current.clone());
+                    index += 1;
+                }
+                if !chunk.is_empty() {
+                    exec_chunks.push(chunk);
+                }
+                continue;
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+
+    let mut candidates: Vec<String> = Vec::new();
+    if !name_patterns.is_empty() {
+        for root in &roots {
+            let trimmed = root.trim();
+            let prefix = if trimmed.is_empty() || trimmed == "." || trimmed == "./" {
+                String::new()
+            } else {
+                format!("{}/", trimmed.trim_end_matches('/'))
+            };
+            for pattern in &name_patterns {
+                candidates.push(format!("{prefix}{pattern}"));
+            }
+        }
+    } else if path_patterns.is_empty() {
+        for root in &roots {
+            let trimmed = root.trim().trim_end_matches('/');
+            if trimmed.is_empty() || trimmed == "." {
+                candidates.push("**".to_string());
+            } else {
+                candidates.push(format!("{trimmed}/**"));
+            }
+        }
+    }
+    candidates.extend(path_patterns.iter().cloned());
+
+    if has_delete {
+        out.extend(candidates.iter().cloned());
+    }
+
+    for chunk in exec_chunks {
+        for variant in expand_find_placeholders(&chunk, &candidates, &roots) {
+            let tokens = sanitize_shell_tokens(variant);
+            if !tokens.is_empty() {
+                extract_paths_from_tokens(&tokens, &[], out);
+            }
+        }
+    }
+}
+
+fn expand_find_placeholders(
+    chunk: &[String],
+    candidates: &[String],
+    roots: &[String],
+) -> Vec<Vec<String>> {
+    if !chunk.iter().any(|token| token.contains("{}")) {
+        return vec![chunk.to_vec()];
+    }
+    let replacements: Vec<String> = if candidates.is_empty() {
+        roots.to_vec()
+    } else {
+        candidates.to_vec()
+    };
+    replacements
+        .into_iter()
+        .map(|replacement| {
+            chunk
+                .iter()
+                .map(|token| token.replace("{}", &replacement))
+                .collect()
+        })
+        .collect()
 }
 
 #[derive(Default)]
@@ -863,18 +1305,30 @@ fn push_ps_path_value(value: &str, out: &mut Vec<String>) {
     }
 }
 
-fn extract_ps_command_paths(kind: PsCommandKind, args: &[String], out: &mut Vec<String>) {
+fn extract_ps_command_paths(
+    kind: PsCommandKind,
+    args: &[String],
+    piped_inputs: &[String],
+    out: &mut Vec<String>,
+) {
     let parsed = parse_ps_tokens(kind, args);
     match kind {
         PsCommandKind::Remove
         | PsCommandKind::ClearContent
         | PsCommandKind::Move
         | PsCommandKind::Rename => {
+            let had_explicit =
+                !parsed.extracted_params.is_empty() || !parsed.positionals.is_empty();
             for value in &parsed.extracted_params {
                 push_ps_path_value(value, out);
             }
             for value in &parsed.positionals {
                 push_ps_path_value(value, out);
+            }
+            if !had_explicit && kind == PsCommandKind::Remove {
+                for value in piped_inputs {
+                    push_ps_path_value(value, out);
+                }
             }
         }
         PsCommandKind::SetContent
@@ -941,11 +1395,79 @@ pub(crate) fn canonical_powershell_rm_variant(tokens: &[String]) -> Option<Strin
 }
 
 fn ps_target_is_home_like(target: &str) -> bool {
-    let trimmed = target.trim();
+    let trimmed = target.trim().trim_end_matches(['/', '\\']);
+    let lower = trimmed.to_ascii_lowercase();
     matches!(
-        trimmed,
-        "~" | "~/*" | "~/" | "$HOME" | "${HOME}" | "$HOME/*" | "${HOME}/*"
+        lower.as_str(),
+        "~" | "~/*"
+            | "$home"
+            | "${home}"
+            | "$home/*"
+            | "${home}/*"
+            | "$env:userprofile"
+            | "${env:userprofile}"
+            | "$env:userprofile/*"
+            | "$env:userprofile\\*"
+            | "${env:userprofile}/*"
+            | "${env:userprofile}\\*"
+            | "$env:home"
+            | "${env:home}"
+            | "$env:home/*"
+            | "$env:home\\*"
+            | "${env:home}/*"
+            | "${env:home}\\*"
+            | "%userprofile%"
+            | "%home%"
     )
+}
+
+fn is_ps_enumerator(command: &str) -> bool {
+    matches!(command, "get-childitem" | "gci" | "ls" | "dir")
+}
+
+fn extract_ps_enumerator_paths(args: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut index = 0usize;
+    while index < args.len() {
+        let token = &args[index];
+        if token == "--" {
+            index += 1;
+            continue;
+        }
+        if token.starts_with('-') && token.len() > 1 {
+            let trimmed = token.trim_start_matches('-');
+            let split_at = trimmed.find([':', '=']);
+            let (name_raw, inline) = match split_at {
+                Some(at) => (
+                    &trimmed[..at],
+                    Some(trimmed[at + 1..].trim_matches(['"', '\'']).to_string()),
+                ),
+                None => (trimmed, None),
+            };
+            let name = name_raw.to_ascii_lowercase();
+            match name.as_str() {
+                "filter" | "path" | "literalpath" | "include" => {
+                    if let Some(value) = inline {
+                        push_ps_path_value(&value, &mut out);
+                    } else if let Some(value) = args.get(index + 1) {
+                        push_ps_path_value(value, &mut out);
+                        index += 1;
+                    }
+                }
+                "exclude" | "depth" | "attributes"
+                    if inline.is_none() && index + 1 < args.len() =>
+                {
+                    index += 1;
+                }
+                _ => {}
+            }
+            index += 1;
+            continue;
+        }
+        push_ps_path_value(token, &mut out);
+        index += 1;
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1046,6 +1568,35 @@ mod tests {
                 "expected no paths for `{command}`, got {paths:?}"
             );
         }
+    }
+
+    #[test]
+    fn extracts_additional_posix_commands() {
+        let cases = [
+            ("find . -name .env -delete", vec![".env"]),
+            ("find . -name \".env*\" -exec rm {} \\;", vec![".env*"]),
+            ("find . -name \"*.tmp\" -delete", vec!["*.tmp"]),
+            ("curl -o .env URL", vec![".env"]),
+            ("curl --output .env URL", vec![".env"]),
+            ("wget -O .env URL", vec![".env"]),
+            ("dd if=x of=.env", vec![".env"]),
+            ("perl -pi -e s/a/b/ .env", vec![".env"]),
+            ("git checkout -- .env", vec![".env"]),
+            ("git restore .env", vec![".env"]),
+            ("git rm .env", vec![".env"]),
+            ("find . -exec rm .env \\;", vec![".env"]),
+        ];
+        for (command, expected) in cases {
+            assert_eq!(
+                extract_shell_write_paths(command),
+                expected,
+                "command `{command}`"
+            );
+        }
+        assert!(extract_shell_write_paths("git rm --cached .env").is_empty());
+        assert!(extract_shell_write_paths("curl https://x/.env.example").is_empty());
+        assert!(extract_shell_write_paths("ls # > .env").is_empty());
+        assert!(extract_shell_write_paths("echo foo#bar > out.txt") == vec!["out.txt"]);
     }
 
     #[test]
