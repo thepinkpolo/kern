@@ -355,7 +355,7 @@ impl PolicyEngine {
         match action.kind {
             ActionKind::FileWrite | ActionKind::FileDelete => {
                 for pattern in &self.protected_paths {
-                    if matches_any(pattern, &targets.variants, true) {
+                    if targets.variants.iter().any(|path| protects(pattern, path)) {
                         matched.push(MatchedRule {
                             rule_id: RULE_PROTECTED_PATHS.to_string(),
                             description: "Path is protected against writes and deletes".to_string(),
@@ -369,7 +369,7 @@ impl PolicyEngine {
                 let written_paths =
                     shell_paths::extract_shell_write_path_candidates(&action.target);
                 for pattern in &self.protected_paths {
-                    if written_paths.iter().any(|path| pattern.is_match_path(path)) {
+                    if written_paths.iter().any(|path| protects(pattern, path)) {
                         matched.push(MatchedRule {
                             rule_id: RULE_PROTECTED_PATHS.to_string(),
                             description: "Path is protected against writes and deletes".to_string(),
@@ -517,6 +517,14 @@ fn compile_rule(rule: &PolicyRule) -> Result<CompiledRule> {
         target,
         target_detail,
     })
+}
+
+/// Whether `pattern` protects `path`. A `dir/**` pattern also protects `dir`
+/// itself, because deleting or moving the directory takes its contents along.
+fn protects(pattern: &Pattern, path: &str) -> bool {
+    pattern.is_match_path(path)
+        || (pattern.raw.ends_with("/**")
+            && pattern.is_match_path(&format!("{}/_", path.trim_end_matches('/'))))
 }
 
 fn matches_any(pattern: &Pattern, variants: &[String], path_semantics: bool) -> bool {
@@ -1107,6 +1115,28 @@ mod tests {
 
     fn evaluate(engine: &PolicyEngine, kind: ActionKind, target: &str) -> PolicyDecision {
         engine.evaluate(&Action::new(kind, target))
+    }
+
+    #[test]
+    fn protected_directories_cannot_be_removed_as_a_whole() {
+        let engine = PolicyEngine::new(&PolicySection::default()).unwrap();
+        for command in [
+            "rm -rf .git",
+            "rm -rf sub/.git/",
+            "mv .git old",
+            "Remove-Item .git -Recurse",
+        ] {
+            let decision = evaluate(&engine, ActionKind::Command, command);
+            assert_eq!(decision.effect, Effect::Deny, "{command}");
+        }
+        assert_eq!(
+            evaluate(&engine, ActionKind::FileDelete, ".git").effect,
+            Effect::Deny
+        );
+        for command in ["rm -rf .github", "rm .gitignore", "rm -rf target"] {
+            let decision = evaluate(&engine, ActionKind::Command, command);
+            assert_eq!(decision.effect, Effect::Allow, "{command}");
+        }
     }
 
     #[test]
