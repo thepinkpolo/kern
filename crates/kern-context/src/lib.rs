@@ -25,6 +25,7 @@
 //! entry without ranking or truncation.
 
 pub mod brief;
+pub mod condense;
 
 use std::collections::{HashMap, HashSet};
 
