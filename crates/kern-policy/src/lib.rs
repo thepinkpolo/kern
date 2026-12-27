@@ -27,6 +27,10 @@ use kern_core::action::{normalize_rel_path, parse_action_kind, ActionKind};
 use kern_core::config::{PolicyRule, PolicySection};
 use kern_core::error::{KernError, Result};
 
+mod shell_paths;
+
+pub use shell_paths::extract_shell_write_paths;
+
 /// Wildcard rule-id labels for the built-in pattern lists.
 pub const RULE_PROTECTED_PATHS: &str = "protected_paths";
 pub const RULE_RESTRICTED_COMMANDS: &str = "restricted_commands";
@@ -362,6 +366,18 @@ impl PolicyEngine {
                 }
             }
             ActionKind::Command => {
+                let written_paths =
+                    shell_paths::extract_shell_write_path_candidates(&action.target);
+                for pattern in &self.protected_paths {
+                    if written_paths.iter().any(|path| pattern.is_match_path(path)) {
+                        matched.push(MatchedRule {
+                            rule_id: RULE_PROTECTED_PATHS.to_string(),
+                            description: "Path is protected against writes and deletes".to_string(),
+                            effect: RuleEffect::Deny,
+                            detail: pattern.raw.clone(),
+                        });
+                    }
+                }
                 for pattern in &self.restricted_commands {
                     if matches_any(pattern, &targets.variants, false) {
                         matched.push(MatchedRule {
@@ -695,10 +711,14 @@ fn split_shell_segments(raw: &str) -> Vec<String> {
                 }
             }
             '|' => {
-                if chars.peek() == Some(&'|') {
-                    chars.next();
+                if current.trim_end().ends_with('>') {
+                    // `>|` is a clobbering redirection, not a pipeline.
+                } else {
+                    if chars.peek() == Some(&'|') {
+                        chars.next();
+                    }
+                    separator = true;
                 }
-                separator = true;
             }
             ';' | '\n' | '\r' => separator = true,
             _ => {}
@@ -780,7 +800,8 @@ fn shell_tokens(segment: &str) -> Vec<String> {
     let mut current = String::new();
     let mut quote: Option<char> = None;
     let mut escaped = false;
-    for ch in segment.chars() {
+    let mut chars = segment.chars().peekable();
+    while let Some(ch) = chars.next() {
         if escaped {
             current.push(ch);
             escaped = false;
@@ -795,6 +816,10 @@ fn shell_tokens(segment: &str) -> Vec<String> {
             continue;
         }
         if ch == '\\' {
+            if chars.peek().is_some_and(|next| next.is_whitespace()) {
+                current.push(ch);
+                continue;
+            }
             escaped = true;
             continue;
         }
@@ -930,6 +955,9 @@ fn push_command_shape_variants(tokens: &[String], out: &mut Vec<String>) {
         push_unique(out, &git.join(" "));
     }
     if let Some(rm) = canonical_rm_variant(&basename_tokens) {
+        push_unique(out, &rm);
+    }
+    if let Some(rm) = shell_paths::canonical_powershell_rm_variant(&basename_tokens) {
         push_unique(out, &rm);
     }
 }
@@ -1244,6 +1272,236 @@ mod tests {
                 Effect::Allow,
                 "expected allow for `{command}`, got {:?}",
                 decision.effect
+            );
+        }
+    }
+
+    #[test]
+    fn shell_commands_writing_or_deleting_protected_paths_are_denied() {
+        let engine = PolicyEngine::new(&PolicySection::default()).unwrap();
+
+        let denied_posix = [
+            "echo x > .env",
+            "echo x >> .env",
+            "echo x 2> .env",
+            "echo x 2>>.env",
+            "echo x &> .env",
+            "echo x >| .env",
+            "echo x > ./.env",
+            "echo x > .\\.env",
+            "echo x > /repo/.env",
+            "echo x > C:\\repo\\.env",
+            "rm .env",
+            "rm -f -- .env",
+            "rmdir .env",
+            "unlink .env",
+            "shred -u .env",
+            "truncate -s 0 .env",
+            "touch .env",
+            "tee .env",
+            "echo x | tee -a .env",
+            "mv .env other.txt",
+            "mv other.txt .env",
+            "mv -t dir .env",
+            "cp other.txt .env",
+            "sed -i 's/a/b/' .env",
+            "sed -i.bak 's/a/b/' .env",
+            "sed -i -e 's/a/b/' .env",
+            "sudo rm .env",
+            "env FOO=1 rm .env",
+            "bash -c 'rm .env'",
+            "bash -c 'echo x > .env'",
+            "echo $(rm .env)",
+            "rm .git/config",
+            "echo x > .git/HEAD",
+            "rm certs/server.pem",
+        ];
+        for command in denied_posix {
+            let decision = evaluate(&engine, ActionKind::Command, command);
+            assert_eq!(
+                decision.effect,
+                Effect::Deny,
+                "expected deny for `{command}`, got {decision:?}"
+            );
+            assert!(
+                decision.matched_rules.iter().any(
+                    |rule| rule.rule_id == "protected_paths" && rule.effect == RuleEffect::Deny
+                ),
+                "expected protected_paths match for `{command}`, got {decision:?}"
+            );
+        }
+
+        let denied_powershell = [
+            "Remove-Item .env",
+            "Remove-Item -Path .env",
+            "Remove-Item -LiteralPath .\\.env",
+            "remove-item -path C:\\repo\\.env",
+            "Remove-Item -Recurse -Force .env",
+            "ri .env",
+            "del .env",
+            "erase .env",
+            "rd .env",
+            "Set-Content -Path .env -Value x",
+            "Set-Content .env x",
+            "sc .env x",
+            "Add-Content -Path .env -Value x",
+            "Add-Content .env x",
+            "ac .env x",
+            "Clear-Content -Path .env",
+            "Clear-Content .env",
+            "Out-File -FilePath .env",
+            "Out-File .env",
+            "echo x | Out-File .env",
+            "Move-Item .env other.txt",
+            "Move-Item other.txt .env",
+            "Move-Item -Path .env -Destination other.txt",
+            "Move-Item -Path other.txt -Destination .env",
+            "mi .env other.txt",
+            "move .env other.txt",
+            "Copy-Item other.txt .env",
+            "Copy-Item -Path other.txt -Destination .env",
+            "Copy-Item -Path other.txt .env",
+            "cpi other.txt .env",
+            "copy other.txt .env",
+            "Rename-Item .env other.txt",
+            "Rename-Item -Path config.txt -NewName .env",
+            "New-Item .env",
+            "New-Item -Path .env -ItemType File",
+            "New-Item -Path dir -Name .env",
+            "powershell -Command \"Remove-Item -Path .env\"",
+            "pwsh -Command \"Set-Content -Path .env -Value x\"",
+            "echo x > .\\.env",
+        ];
+        for command in denied_powershell {
+            let decision = evaluate(&engine, ActionKind::Command, command);
+            assert_eq!(
+                decision.effect,
+                Effect::Deny,
+                "expected deny for `{command}`, got {decision:?}"
+            );
+            assert!(
+                decision.matched_rules.iter().any(
+                    |rule| rule.rule_id == "protected_paths" && rule.effect == RuleEffect::Deny
+                ),
+                "expected protected_paths match for `{command}`, got {decision:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn shell_commands_that_only_mention_or_read_protected_paths_stay_allowed() {
+        let engine = PolicyEngine::new(&PolicySection::default()).unwrap();
+        let allowed = [
+            "cat .env",
+            "echo \".env > x\"",
+            "git commit -m \"remove .env; rm .env\"",
+            "grep -r \".env\" src",
+            "cp .env.example out.txt",
+            "cargo test 2>&1",
+            "ls > /dev/null",
+            "echo \"a > b\"",
+            "cat <<EOF > README.md\n.env\nRemove-Item .env\nEOF\n",
+            "cat <<'EOF'\n.env\nEOF\n",
+            "git status",
+            "rm -rf target",
+            "Remove-Item -Recurse target",
+            "echo x > src/env.rs",
+            "echo x > $null",
+            "echo x > NUL",
+            "sed 's/a/b/' .env",
+            "Set-Content out.txt \".env\"",
+            "Set-Content -Path out.txt .env",
+            "Out-File -FilePath out.txt -InputObject .env",
+            "Copy-Item .env.example out.txt",
+            "Copy-Item -Path .env.example -Destination out.txt",
+            "Move-Item target1 target2",
+            "Rename-Item config.txt config.bak",
+            "New-Item -Path out.txt -Value .env",
+            "Get-Content .env",
+        ];
+        for command in allowed {
+            let decision = evaluate(&engine, ActionKind::Command, command);
+            assert_eq!(
+                decision.effect,
+                Effect::Allow,
+                "expected allow for `{command}`, got {decision:?}"
+            );
+            assert!(
+                decision.matched_rules.is_empty(),
+                "expected no matched rules for `{command}`, got {decision:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn protected_absolute_command_paths_match_doublestar_patterns() {
+        let engine = PolicyEngine::new(&policy_with(&["**/.env"], &[], &[], &[], vec![])).unwrap();
+        for command in [
+            "echo x > .env",
+            "echo x > ./.env",
+            "echo x > /repo/project/.env",
+            "echo x > C:\\repo\\project\\.env",
+            "Remove-Item -LiteralPath C:\\repo\\project\\.env",
+            "Remove-Item -LiteralPath .\\.env",
+        ] {
+            let decision = evaluate(&engine, ActionKind::Command, command);
+            assert_eq!(
+                decision.effect,
+                Effect::Deny,
+                "expected deny for `{command}`, got {decision:?}"
+            );
+            assert_eq!(decision.matched_rules[0].rule_id, "protected_paths");
+            assert_eq!(decision.matched_rules[0].detail, "**/.env");
+        }
+        let allowed = evaluate(&engine, ActionKind::Command, "echo x > src/env.rs");
+        assert_eq!(allowed.effect, Effect::Allow);
+    }
+
+    #[test]
+    fn powershell_root_deletes_are_denied_as_canonical_rm() {
+        let engine = PolicyEngine::new(&PolicySection::default()).unwrap();
+        for (command, detail) in [
+            ("Remove-Item -Recurse -Force C:\\", "rm -rf /"),
+            ("Remove-Item -Recurse -Force /", "rm -rf /"),
+            ("Remove-Item -Recurse -Force C:/", "rm -rf /"),
+            ("Remove-Item -Path C:\\ -Recurse -Force", "rm -rf /"),
+            ("ri -Recurse -Force C:\\", "rm -rf /"),
+            ("del -Recurse -Force /", "rm -rf /"),
+            ("Remove-Item -Recurse -Force ~", "rm -rf ~"),
+            ("Remove-Item -Recurse -Force ~/", "rm -rf ~"),
+            ("Remove-Item -Recurse -Force $HOME", "rm -rf ~"),
+            (
+                "powershell -Command \"Remove-Item -Recurse -Force C:\\\\\"",
+                "rm -rf /",
+            ),
+        ] {
+            let decision = evaluate(&engine, ActionKind::Command, command);
+            assert_eq!(
+                decision.effect,
+                Effect::Deny,
+                "expected deny for `{command}`, got {decision:?}"
+            );
+            assert!(
+                decision
+                    .matched_rules
+                    .iter()
+                    .any(|rule| { rule.rule_id == "restricted_commands" && rule.detail == detail }),
+                "expected restricted rule `{detail}` for `{command}`, got {decision:?}"
+            );
+        }
+
+        for command in [
+            "Remove-Item -Recurse -Force target",
+            "Remove-Item -Recurse target",
+            "Remove-Item -Force target",
+            "Remove-Item -Recurse -Force C:\\repo",
+            "Remove-Item -Path target",
+        ] {
+            let decision = evaluate(&engine, ActionKind::Command, command);
+            assert_ne!(
+                decision.effect,
+                Effect::Deny,
+                "did not expect root-delete denial for `{command}`, got {decision:?}"
             );
         }
     }

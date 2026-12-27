@@ -113,6 +113,9 @@ pub struct ToolAction {
 const SHELL_TOOLS: &[&str] = &[
     "Bash",
     "bash",
+    "PowerShell",
+    "powershell",
+    "pwsh",
     "shell",
     "run_command",
     "execute_command",
@@ -420,6 +423,21 @@ mod tests {
         let cases = [
             ("Bash", json!({ "command": "cargo test" }), "cargo test"),
             ("bash", json!({ "command": "ls -la" }), "ls -la"),
+            (
+                "PowerShell",
+                json!({ "command": "Remove-Item -Recurse -Force C:\\" }),
+                "Remove-Item -Recurse -Force C:\\",
+            ),
+            (
+                "powershell",
+                json!({ "command": "Set-Content -Path .env -Value x" }),
+                "Set-Content -Path .env -Value x",
+            ),
+            (
+                "pwsh",
+                json!({ "command": "echo x > .env" }),
+                "echo x > .env",
+            ),
             ("shell", json!({ "cmd": "git status" }), "git status"),
             (
                 "run_command",
