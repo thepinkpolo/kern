@@ -4,7 +4,7 @@
 //! credentials) and skips binaries and oversized files. Unchanged files are
 //! not rewritten in storage.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
@@ -209,6 +209,32 @@ fn is_system_hidden(name: &str) -> bool {
 
 /// Scan the project root and return all indexable text files.
 pub fn scan_project(project: &ProjectPaths, config: &ProjectConfig) -> Result<ScanOutput> {
+    scan_project_inner(project, config, None, true)
+}
+
+/// Incremental scan used by refresh.
+///
+/// When `force_full` is false, files whose recorded size and mtime match an
+/// existing index entry skip content hashing (their stored SHA-256 is reused)
+/// and only read enough content to preserve global test-marker signals and
+/// crate manifest metadata. Any content or metadata change triggers a full
+/// read and hash. `force_full` always reads and hashes every file (used by
+/// knowledge rebuilds and symbol backfills).
+pub(crate) fn scan_project_incremental(
+    project: &ProjectPaths,
+    config: &ProjectConfig,
+    existing: &[IndexedFile],
+    force_full: bool,
+) -> Result<ScanOutput> {
+    scan_project_inner(project, config, Some(existing), force_full)
+}
+
+fn scan_project_inner(
+    project: &ProjectPaths,
+    config: &ProjectConfig,
+    existing: Option<&[IndexedFile]>,
+    force_full: bool,
+) -> Result<ScanOutput> {
     if !project.root.is_dir() {
         return Err(KernError::ProjectNotFound(project.root.clone()));
     }
@@ -218,6 +244,16 @@ pub fn scan_project(project: &ProjectPaths, config: &ProjectConfig) -> Result<Sc
     let max_file_bytes = config.indexing.max_file_bytes;
     let root = project.root.as_path();
     let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let cache: Option<HashMap<&str, &IndexedFile>> = if force_full {
+        None
+    } else {
+        existing.map(|files| {
+            files
+                .iter()
+                .map(|file| (file.path.as_str(), file))
+                .collect()
+        })
+    };
 
     let walker = WalkDir::new(root)
         .follow_links(follow_links)
@@ -241,21 +277,34 @@ pub fn scan_project(project: &ProjectPaths, config: &ProjectConfig) -> Result<Sc
             let Some(name) = entry.file_name().to_str() else {
                 return false;
             };
-            let Ok(rel_path) = entry.path().strip_prefix(root) else {
-                return false;
-            };
-            let rel = rel_path.to_string_lossy().replace('\\', "/");
             let is_dir = entry.file_type().is_dir();
+            let has_excludes = !excludes.rules.is_empty();
+            let rel = if has_excludes {
+                match relative_path_string(root, entry.path()) {
+                    Some(rel) => rel,
+                    None => return false,
+                }
+            } else {
+                String::new()
+            };
             if is_dir {
+                // Validate directory resolution once per directory (including
+                // junctions/reparse points), instead of canonicalizing every
+                // file in the tree.
+                if !entry.file_type().is_symlink() {
+                    match fs::canonicalize(entry.path()) {
+                        Ok(canonical) if canonical.starts_with(&canonical_root) => {}
+                        _ => return false,
+                    }
+                }
                 return !(is_builtin_skipped_dir(name)
                     || is_system_hidden(name)
-                    || excludes.is_excluded(&rel, name, true));
+                    || (has_excludes && excludes.is_excluded(&rel, name, true)));
             }
             !(is_system_hidden(name)
                 || name == ".git"
                 || name == ".kern"
-                || name == ".kern"
-                || excludes.is_excluded(&rel, name, false))
+                || (has_excludes && excludes.is_excluded(&rel, name, false)))
         });
 
     let mut output = ScanOutput::default();
@@ -270,24 +319,10 @@ pub fn scan_project(project: &ProjectPaths, config: &ProjectConfig) -> Result<Sc
         if entry.file_type().is_dir() {
             continue;
         }
-        let Ok(rel_path) = entry.path().strip_prefix(root) else {
+        let Some(rel) = relative_path_string(root, entry.path()) else {
             continue;
         };
-        let rel = rel_path.to_string_lossy().replace('\\', "/");
         if rel.is_empty() {
-            continue;
-        }
-
-        // Verify the resolved path stays inside the project root before any
-        // metadata read or content open (protects against symlink/junction
-        // escapes, including when follow_symlinks is enabled).
-        if let Ok(canonical) = fs::canonicalize(entry.path()) {
-            if !canonical.starts_with(&canonical_root) {
-                output.skipped += 1;
-                continue;
-            }
-        } else {
-            output.skipped += 1;
             continue;
         }
 
@@ -312,6 +347,66 @@ pub fn scan_project(project: &ProjectPaths, config: &ProjectConfig) -> Result<Sc
             output.skipped += 1;
             continue;
         }
+        let mtime_ms = meta
+            .modified()
+            .ok()
+            .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
+            .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX));
+
+        let cached = cache
+            .as_ref()
+            .and_then(|files| files.get(rel.as_str()).copied())
+            .filter(|previous| {
+                previous.size == meta.len() as i64
+                    && previous.mtime_ms.is_some()
+                    && previous.mtime_ms == mtime_ms
+            });
+        if let Some(previous) = cached {
+            let mut content = String::new();
+            if is_crate_manifest_path(&rel) {
+                match fs::read(entry.path()) {
+                    Ok(bytes) => content = String::from_utf8_lossy(&bytes).into_owned(),
+                    Err(_) => {
+                        output.skipped += 1;
+                        continue;
+                    }
+                }
+            } else if language_uses_test_markers(previous.language.as_deref()) {
+                if let Some(stored) = previous.summary.as_deref() {
+                    if !stored.is_empty() {
+                        content = stored.to_string();
+                    }
+                } else {
+                    // Records created before marker summaries were stored fall
+                    // back to reading the file so signals stay accurate.
+                    match fs::read(entry.path()) {
+                        Ok(bytes) => {
+                            if let Some(token) =
+                                cached_test_marker(previous.language.as_deref(), &bytes)
+                            {
+                                content = token.to_string();
+                            }
+                        }
+                        Err(_) => {
+                            output.skipped += 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+            output.files.push(ScannedFile {
+                path: rel,
+                sha256: previous.sha256.clone(),
+                size: meta.len() as i64,
+                mtime_ms,
+                language: previous.language.clone(),
+                category: previous.category.clone(),
+                line_count: previous.line_count,
+                summary: previous.summary.clone(),
+                content,
+            });
+            continue;
+        }
 
         let bytes = match fs::read(entry.path()) {
             Ok(bytes) => bytes,
@@ -329,17 +424,21 @@ pub fn scan_project(project: &ProjectPaths, config: &ProjectConfig) -> Result<Sc
             continue;
         }
 
-        let mtime_ms = meta
-            .modified()
-            .ok()
-            .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
-            .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX));
         let content = String::from_utf8_lossy(&bytes).into_owned();
         let language = language_for_path(&rel);
         let category = categorize_file(&rel);
         let line_count = content.lines().count() as i64;
         let summary = if category == "docs" && language.as_deref() == Some("markdown") {
             markdown_heading_summary(&content)
+        } else if language_uses_test_markers(language.as_deref()) {
+            // Store the marker signal (or an empty string for "none") so
+            // unchanged refreshes can preserve global test signals without
+            // reopening and scanning every source file.
+            Some(
+                cached_test_marker(language.as_deref(), &bytes)
+                    .unwrap_or("")
+                    .to_string(),
+            )
         } else {
             None
         };
@@ -359,6 +458,54 @@ pub fn scan_project(project: &ProjectPaths, config: &ProjectConfig) -> Result<Sc
 
     output.files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(output)
+}
+
+fn relative_path_string(root: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(root).ok()?;
+    let mut out = String::new();
+    for component in rel.components() {
+        let part = component.as_os_str().to_str()?;
+        if !out.is_empty() {
+            out.push('/');
+        }
+        out.push_str(part);
+    }
+    Some(out)
+}
+
+fn is_crate_manifest_path(rel: &str) -> bool {
+    let mut segments = rel.split('/');
+    matches!(
+        (
+            segments.next(),
+            segments.next(),
+            segments.next(),
+            segments.next()
+        ),
+        (Some("crates"), Some(dir), Some("Cargo.toml"), None) if !dir.is_empty()
+    )
+}
+
+fn language_uses_test_markers(language: Option<&str>) -> bool {
+    matches!(
+        language,
+        Some("rust" | "javascript" | "typescript" | "tsx" | "python" | "go")
+    )
+}
+
+fn cached_test_marker(language: Option<&str>, bytes: &[u8]) -> Option<&'static str> {
+    let contains = |needle: &[u8]| {
+        !needle.is_empty() && bytes.windows(needle.len()).any(|window| window == needle)
+    };
+    match language? {
+        "rust" if contains(b"#[test]") || contains(b"#[cfg(test)]") => Some("#[test]"),
+        "javascript" | "typescript" | "tsx" if contains(b"describe(") || contains(b"test(") => {
+            Some("test(")
+        }
+        "python" if contains(b"def test_") => Some("def test_"),
+        "go" if contains(b"func Test") => Some("func Test"),
+        _ => None,
+    }
 }
 
 /// Compute the new/updated/removed file sets between the scanned files and the
@@ -414,8 +561,14 @@ fn extension_of(filename_lower: &str) -> Option<&str> {
 ///
 /// Returns `None` for unknown extensions and files without an extension.
 pub fn language_for_path(path: &str) -> Option<String> {
-    let normalized = path.replace('\\', "/");
-    let name = normalized.rsplit('/').next().unwrap_or(&normalized);
+    let normalized_owned;
+    let normalized: &str = if path.contains('\\') {
+        normalized_owned = path.replace('\\', "/");
+        &normalized_owned
+    } else {
+        path
+    };
+    let name = normalized.rsplit('/').next().unwrap_or(normalized);
     let lower = name.to_ascii_lowercase();
     if lower == "dockerfile" || lower.starts_with("dockerfile.") {
         return Some("dockerfile".to_string());
@@ -543,16 +696,34 @@ const ASSET_EXTENSIONS: &[&str] = &[
 /// Priority: manifest > lock > test > docs > schema > config > source >
 /// asset > other.
 pub fn categorize_file(path: &str) -> String {
-    let normalized = path.replace('\\', "/");
-    let segments: Vec<String> = normalized
-        .split('/')
-        .filter(|segment| !segment.is_empty())
-        .map(|segment| segment.to_ascii_lowercase())
-        .collect();
-    if segments.is_empty() {
+    let normalized_owned;
+    let normalized: &str = if path.contains('\\') {
+        normalized_owned = path.replace('\\', "/");
+        &normalized_owned
+    } else {
+        path
+    };
+    let mut filename_raw = "";
+    let mut test_segment = false;
+    let mut has_migrations = false;
+    for segment in normalized.split('/').filter(|segment| !segment.is_empty()) {
+        filename_raw = segment;
+        if segment.eq_ignore_ascii_case("test")
+            || segment.eq_ignore_ascii_case("tests")
+            || segment.eq_ignore_ascii_case("spec")
+            || segment.eq_ignore_ascii_case("__tests__")
+        {
+            test_segment = true;
+        }
+        if segment.eq_ignore_ascii_case("migrations") {
+            has_migrations = true;
+        }
+    }
+    if filename_raw.is_empty() {
         return "other".to_string();
     }
-    let filename = segments.last().map(String::as_str).unwrap_or_default();
+    let filename = filename_raw.to_ascii_lowercase();
+    let filename = filename.as_str();
     let ext = extension_of(filename);
 
     // manifest
@@ -569,9 +740,6 @@ pub fn categorize_file(path: &str) -> String {
     }
 
     // test
-    let test_segment = segments
-        .iter()
-        .any(|segment| matches!(segment.as_str(), "test" | "tests" | "spec" | "__tests__"));
     let stem = filename
         .rsplit_once('.')
         .map(|(stem, _)| stem)
@@ -596,9 +764,7 @@ pub fn categorize_file(path: &str) -> String {
     }
 
     // schema
-    if matches!(ext, Some("sql" | "proto" | "prisma"))
-        || segments.iter().any(|segment| segment == "migrations")
-    {
+    if matches!(ext, Some("sql" | "proto" | "prisma")) || has_migrations {
         return "schema".to_string();
     }
 
@@ -621,7 +787,7 @@ pub fn categorize_file(path: &str) -> String {
     }
 
     // source
-    if let Some(language) = language_for_path(&normalized) {
+    if let Some(language) = language_for_path(normalized) {
         if SOURCE_LANGUAGES.contains(&language.as_str()) {
             return "source".to_string();
         }
@@ -836,5 +1002,41 @@ mod tests {
             Some("Real heading")
         );
         assert_eq!(markdown_heading_summary("#hashtag\n"), None);
+    }
+
+    #[test]
+    fn incremental_scan_reuses_stored_hash_but_full_scan_rehashes() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "src/main.ts", b"export function one() {}\n");
+        let project = ProjectPaths::new(root);
+        let config = ProjectConfig::default();
+        let initial = scan_project(&project, &config).unwrap().files;
+        let file = &initial[0];
+        let existing = IndexedFile {
+            path: file.path.clone(),
+            // Simulate a stale cached hash with matching size and mtime.
+            sha256: "cached-hash".into(),
+            size: file.size,
+            mtime_ms: file.mtime_ms,
+            language: file.language.clone(),
+            category: file.category.clone(),
+            line_count: file.line_count,
+            summary: file.summary.clone(),
+            last_indexed_at: "2026-01-01T00:00:00Z".into(),
+        };
+
+        let incremental =
+            scan_project_incremental(&project, &config, std::slice::from_ref(&existing), false)
+                .unwrap()
+                .files;
+        assert_eq!(incremental[0].sha256, "cached-hash");
+        assert_eq!(incremental[0].content, "");
+
+        let forced = scan_project_incremental(&project, &config, &[existing], true)
+            .unwrap()
+            .files;
+        assert_eq!(forced[0].sha256, file.sha256);
+        assert_eq!(forced[0].content, file.content);
     }
 }

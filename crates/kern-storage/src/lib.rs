@@ -35,6 +35,7 @@ use kern_core::{KernError, Result};
 pub struct Store {
     conn: Connection,
     path: Option<PathBuf>,
+    busy_timeout: Duration,
 }
 
 impl std::fmt::Debug for Store {
@@ -54,6 +55,7 @@ impl Store {
         let store = Self {
             conn,
             path: Some(path.to_path_buf()),
+            busy_timeout: Duration::from_millis(5000),
         };
         store.configure()?;
         store.migrate()?;
@@ -63,7 +65,11 @@ impl Store {
     /// Open a private in-memory database (used in tests and ephemeral runs).
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory().map_err(map_sqlite)?;
-        let store = Self { conn, path: None };
+        let store = Self {
+            conn,
+            path: None,
+            busy_timeout: Duration::from_millis(5000),
+        };
         store.configure()?;
         store.migrate()?;
         Ok(store)
@@ -88,6 +94,7 @@ impl Store {
         Ok(Self {
             conn,
             path: Some(path.to_path_buf()),
+            busy_timeout: Duration::from_millis(2000),
         })
     }
 
@@ -110,11 +117,31 @@ impl Store {
             .is_ok()
     }
 
+    /// Run `operation` with a different SQLite busy timeout, restoring the
+    /// previous timeout afterwards (even when `operation` fails).
+    pub fn with_busy_timeout<T>(
+        &mut self,
+        timeout: Duration,
+        operation: impl FnOnce(&mut Store) -> Result<T>,
+    ) -> Result<T> {
+        let previous = self.busy_timeout;
+        self.conn.busy_timeout(timeout).map_err(map_sqlite)?;
+        self.busy_timeout = timeout;
+        let result = operation(self);
+        let restored = self.conn.busy_timeout(previous).map_err(map_sqlite);
+        self.busy_timeout = previous;
+        match (result, restored) {
+            (Ok(value), Ok(())) => Ok(value),
+            (Ok(_), Err(err)) => Err(err),
+            (Err(err), _) => Err(err),
+        }
+    }
+
     fn configure(&self) -> Result<()> {
         // Set the busy timeout before any locking pragma so concurrent first
         // opens wait instead of failing immediately with SQLITE_BUSY.
         self.conn
-            .busy_timeout(Duration::from_millis(5000))
+            .busy_timeout(self.busy_timeout)
             .map_err(map_sqlite)?;
         // WAL allows concurrent CLI invocations to read while one writes.
         // In-memory databases stay in `memory` journal mode; that is fine.
@@ -234,11 +261,22 @@ impl Store {
     /// Set a value in the `meta` table.
     pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
         self.conn
-            .execute(
+            .prepare_cached(
                 "INSERT INTO meta(key, value) VALUES (?1, ?2)
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                rusqlite::params![key, value],
             )
+            .map_err(map_sqlite)?
+            .execute(rusqlite::params![key, value])
+            .map_err(map_sqlite)?;
+        Ok(())
+    }
+
+    /// Remove a value from the `meta` table, if present.
+    pub fn delete_meta(&self, key: &str) -> Result<()> {
+        self.conn
+            .prepare_cached("DELETE FROM meta WHERE key = ?1")
+            .map_err(map_sqlite)?
+            .execute([key])
             .map_err(map_sqlite)?;
         Ok(())
     }
@@ -288,6 +326,53 @@ mod test_support {
     /// Fresh in-memory store for storage tests.
     pub fn mem() -> Store {
         Store::open_in_memory().expect("open in-memory store")
+    }
+}
+
+#[cfg(test)]
+mod busy_timeout_tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn with_busy_timeout_restores_previous_value_on_success_and_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("busy.db");
+        let mut holder = Store::open(&path).unwrap();
+        let mut contender = Store::open(&path).unwrap();
+        let default_timeout = contender.busy_timeout;
+        assert_eq!(default_timeout, Duration::from_millis(5000));
+
+        let err = contender
+            .with_busy_timeout(Duration::from_millis(1), |_store| {
+                Err::<(), _>(KernError::InvalidInput("failed".into()))
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("failed"));
+        assert_eq!(contender.busy_timeout, default_timeout);
+
+        holder
+            .with_immediate_transaction(|_| {
+                let start = Instant::now();
+                let result = contender.with_busy_timeout(Duration::from_millis(25), |store| {
+                    store.with_immediate_transaction(|_| Ok(()))
+                });
+                let elapsed = start.elapsed();
+                let err = result.unwrap_err();
+                assert!(
+                    err.to_string().to_ascii_lowercase().contains("locked"),
+                    "{err}"
+                );
+                assert!(
+                    elapsed >= Duration::from_millis(15) && elapsed < Duration::from_secs(1),
+                    "busy timeout should be about 25ms, took {elapsed:?}"
+                );
+                assert_eq!(contender.busy_timeout, default_timeout);
+                Ok(())
+            })
+            .unwrap();
+        contender.close().unwrap();
+        holder.close().unwrap();
     }
 }
 

@@ -492,28 +492,45 @@ fn extract_js(content: &str, out: &mut Collector) {
         }
         let line_no = (index + 1) as i64;
         let depth_before = depth;
-        let class_match = CLASS_RE.captures(line);
+        let maybe_decl = may_start_js_declaration(trimmed);
+        let in_class = class_depths
+            .last()
+            .is_some_and(|entry| depth_before > *entry);
+        let class_match = if maybe_decl {
+            CLASS_RE.captures(line)
+        } else {
+            None
+        };
+        let mut matched = false;
 
         if let Some(captures) = &class_match {
             out.push(line_no, &captures[1], "type");
-        } else if let Some(captures) = IFACE_RE.captures(line) {
-            out.push(line_no, &captures[1], "type");
-        } else if let Some(captures) = ENUM_RE.captures(line) {
-            out.push(line_no, &captures[1], "type");
-        } else if let Some(captures) = FUNC_RE.captures(line) {
-            out.push(line_no, &captures[1], "function");
-        } else if let Some(captures) = ARROW_RE.captures(line) {
-            out.push(line_no, &captures[1], "function");
-        } else if let Some(captures) = FN_EXPR_RE.captures(line) {
-            out.push(line_no, &captures[1], "function");
-        } else if let Some(captures) = TYPE_RE.captures(line) {
-            out.push(line_no, &captures[1], "type");
-        } else if let Some(captures) = EXPORT_CONST_RE.captures(line) {
-            out.push(line_no, &captures[1], "constant");
-        } else if class_depths
-            .last()
-            .is_some_and(|entry| depth_before > *entry)
-        {
+            matched = true;
+        } else if maybe_decl {
+            if let Some(captures) = IFACE_RE.captures(line) {
+                out.push(line_no, &captures[1], "type");
+                matched = true;
+            } else if let Some(captures) = ENUM_RE.captures(line) {
+                out.push(line_no, &captures[1], "type");
+                matched = true;
+            } else if let Some(captures) = FUNC_RE.captures(line) {
+                out.push(line_no, &captures[1], "function");
+                matched = true;
+            } else if let Some(captures) = ARROW_RE.captures(line) {
+                out.push(line_no, &captures[1], "function");
+                matched = true;
+            } else if let Some(captures) = FN_EXPR_RE.captures(line) {
+                out.push(line_no, &captures[1], "function");
+                matched = true;
+            } else if let Some(captures) = TYPE_RE.captures(line) {
+                out.push(line_no, &captures[1], "type");
+                matched = true;
+            } else if let Some(captures) = EXPORT_CONST_RE.captures(line) {
+                out.push(line_no, &captures[1], "constant");
+                matched = true;
+            }
+        }
+        if !matched && in_class {
             if let Some(captures) = METHOD_RE.captures(line) {
                 let name = &captures[1];
                 if !is_control_keyword(name) {
@@ -530,6 +547,27 @@ fn extract_js(content: &str, out: &mut Collector) {
             class_depths.pop();
         }
     }
+}
+
+/// Cheap prefilter for the JavaScript/TypeScript declaration regexes. Lines
+/// that cannot begin a declaration outside a class body skip all regex work.
+fn may_start_js_declaration(trimmed: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "export",
+        "declare",
+        "default",
+        "abstract",
+        "class",
+        "interface",
+        "enum",
+        "const",
+        "let",
+        "var",
+        "function",
+        "type",
+        "async",
+    ];
+    PREFIXES.iter().any(|prefix| trimmed.starts_with(prefix))
 }
 
 // ---------------------------------------------------------------------------

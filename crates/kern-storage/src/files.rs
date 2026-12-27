@@ -30,7 +30,7 @@ impl Store {
     pub fn upsert_indexed_file(&self, file: &FileToIndex) -> Result<IndexedFile> {
         let now = now_rfc3339();
         self.conn
-            .execute(
+            .prepare_cached(
                 "INSERT INTO indexed_files (path, sha256, size, mtime_ms, language, category, line_count, summary, last_indexed_at)
                  VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
                  ON CONFLICT(path) DO UPDATE SET
@@ -42,18 +42,19 @@ impl Store {
                     line_count = excluded.line_count,
                     summary = excluded.summary,
                     last_indexed_at = excluded.last_indexed_at",
-                params![
-                    file.path,
-                    file.sha256,
-                    file.size,
-                    file.mtime_ms,
-                    file.language,
-                    file.category,
-                    file.line_count,
-                    file.summary,
-                    now,
-                ],
             )
+            .map_err(map_sqlite)?
+            .execute(params![
+                file.path,
+                file.sha256,
+                file.size,
+                file.mtime_ms,
+                file.language,
+                file.category,
+                file.line_count,
+                file.summary,
+                now,
+            ])
             .map_err(map_sqlite)?;
         Ok(IndexedFile {
             path: file.path.clone(),
@@ -129,10 +130,12 @@ impl Store {
         if stale.is_empty() {
             return Ok(stale);
         }
+        let mut stmt = self
+            .conn
+            .prepare_cached("DELETE FROM indexed_files WHERE path = ?1")
+            .map_err(map_sqlite)?;
         for path in &stale {
-            self.conn
-                .execute("DELETE FROM indexed_files WHERE path = ?1", [path])
-                .map_err(map_sqlite)?;
+            stmt.execute([path]).map_err(map_sqlite)?;
         }
         Ok(stale)
     }

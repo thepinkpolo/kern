@@ -157,30 +157,29 @@ impl Store {
         let tags = serde_json::to_string(&input.tags)?;
 
         self.conn
-            .execute(
-                &format!(
-                    "INSERT INTO knowledge ({KNOWLEDGE_COLUMNS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)"
-                ),
-                params![
-                    id,
-                    input.kind.as_str(),
-                    input.title,
-                    input.content,
-                    input.provenance.as_str(),
-                    input.source,
-                    input.source_path,
-                    confidence,
-                    if input.critical { 1 } else { 0 },
-                    tags,
-                    observed_at,
-                    input.valid_until,
-                    now,
-                    now,
-                    hash,
-                    0,
-                    input.owner,
-                ],
-            )
+            .prepare_cached(&format!(
+                "INSERT INTO knowledge ({KNOWLEDGE_COLUMNS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)"
+            ))
+            .map_err(map_sqlite)?
+            .execute(params![
+                id,
+                input.kind.as_str(),
+                input.title,
+                input.content,
+                input.provenance.as_str(),
+                input.source,
+                input.source_path,
+                confidence,
+                if input.critical { 1 } else { 0 },
+                tags,
+                observed_at,
+                input.valid_until,
+                now,
+                now,
+                hash,
+                0,
+                input.owner,
+            ])
             .map_err(map_sqlite)?;
 
         self.get_knowledge(&id)?
@@ -363,17 +362,19 @@ impl Store {
         Ok(changed)
     }
 
-    /// Remove previously derived knowledge for a path before re-deriving it.
-    /// User-owned and critical entries are preserved.
+    /// Remove previously derived knowledge for a path before re-deriving it,
+    /// including previously derived `unknown` gaps. User-owned and critical
+    /// entries are preserved.
     pub fn delete_derived_for_path(&self, source_path: &str) -> Result<usize> {
         let changed = self
             .conn
-            .execute(
+            .prepare_cached(
                 "DELETE FROM knowledge
                  WHERE source_path = ?1 AND owner = 'kern' AND critical = 0
-                   AND provenance IN ('verified_fact', 'inferred')",
-                [source_path],
+                   AND provenance IN ('verified_fact', 'inferred', 'unknown')",
             )
+            .map_err(map_sqlite)?
+            .execute([source_path])
             .map_err(map_sqlite)?;
         Ok(changed)
     }
