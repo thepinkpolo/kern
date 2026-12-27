@@ -4,6 +4,7 @@ mod args;
 mod check;
 mod hook;
 mod integrate;
+mod locate;
 mod util;
 
 use std::fs;
@@ -58,6 +59,7 @@ fn run(cli: Cli) -> Result<i32> {
         Command::Sessions { command } => cmd_sessions(json, dir.as_deref(), command),
         Command::Tasks { command } => cmd_tasks(json, dir.as_deref(), command),
         Command::Context(args) => cmd_context(json, dir.as_deref(), args),
+        Command::Locate(args) => locate::cmd_locate(json, dir.as_deref(), args),
         Command::Knowledge { command } => cmd_knowledge(json, dir.as_deref(), command),
         Command::Policies { command } => cmd_policies(json, dir.as_deref(), command),
         Command::Locks { command } => cmd_locks(json, dir.as_deref(), command),

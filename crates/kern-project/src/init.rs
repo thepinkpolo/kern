@@ -35,6 +35,7 @@ use crate::export;
 use crate::gitinfo::{read_git_summary, GitSummary};
 use crate::reconstruction::{derive_file_knowledge_with, derive_global_knowledge_with, GLOBAL_TAG};
 use crate::scan::{diff_files, scan_project};
+use crate::symbols::extract_symbols;
 use kern_security::Redactor;
 
 /// Options for [`initialize_project`].
@@ -407,6 +408,10 @@ pub fn rebuild_knowledge_with_redactor(
 
 /// Meta key recording the last successful automatic refresh timestamp.
 pub const AUTO_REFRESH_META_KEY: &str = "auto_refresh_at";
+/// Meta key recording the symbol-extractor version used for the index.
+pub const SYMBOLS_META_KEY: &str = "symbols_version";
+/// Current symbol-extractor version. Bump to force a one-time backfill.
+pub const SYMBOLS_VERSION: &str = "1";
 
 /// Refresh automatically when automation is enabled and either `force` is true
 /// (session lifecycle boundaries) or the configured interval has elapsed.
@@ -468,6 +473,13 @@ fn refresh_inner(
             let mut knowledge_created = 0usize;
             let mut unknown_gaps = 0usize;
 
+            // Symbol extraction runs in the same transaction and only over the
+            // files accepted by the scanner. A missing or outdated version
+            // meta key triggers one full backfill (for example after upgrading
+            // a v3 project whose symbols table is empty).
+            let symbols_outdated =
+                store.get_meta(SYMBOLS_META_KEY)?.as_deref() != Some(SYMBOLS_VERSION);
+
             // New files.
             for file in &diff.new_files {
                 store.upsert_indexed_file(&file.to_file_to_index())?;
@@ -476,6 +488,11 @@ fn refresh_inner(
                 let (inserted, gaps) = insert_entries(store, &derived)?;
                 knowledge_created += inserted;
                 unknown_gaps += gaps;
+                if !symbols_outdated {
+                    let symbols =
+                        extract_symbols(&file.path, file.language.as_deref(), &file.content);
+                    store.replace_symbols(&file.path, &symbols)?;
+                }
             }
 
             // Changed files: remove every previously derived entry for the path
@@ -488,6 +505,11 @@ fn refresh_inner(
                 let (inserted, gaps) = insert_entries(store, &derived)?;
                 knowledge_created += inserted;
                 unknown_gaps += gaps;
+                if !symbols_outdated {
+                    let symbols =
+                        extract_symbols(&file.path, file.language.as_deref(), &file.content);
+                    store.replace_symbols(&file.path, &symbols)?;
+                }
             }
 
             // Unchanged files: only touched by a full knowledge rebuild.
@@ -499,6 +521,11 @@ fn refresh_inner(
                     let (inserted, gaps) = insert_entries(store, &derived)?;
                     knowledge_created += inserted;
                     unknown_gaps += gaps;
+                    if !symbols_outdated {
+                        let symbols =
+                            extract_symbols(&file.path, file.language.as_deref(), &file.content);
+                        store.replace_symbols(&file.path, &symbols)?;
+                    }
                 }
             }
 
@@ -506,6 +533,16 @@ fn refresh_inner(
             let mut stale_entries_marked = 0usize;
             for path in &diff.removed_paths {
                 stale_entries_marked += store.mark_stale_by_source_path(path, &now)?;
+                store.replace_symbols(path, &[])?;
+            }
+
+            if symbols_outdated {
+                for file in &scan.files {
+                    let symbols =
+                        extract_symbols(&file.path, file.language.as_deref(), &file.content);
+                    store.replace_symbols(&file.path, &symbols)?;
+                }
+                store.set_meta(SYMBOLS_META_KEY, SYMBOLS_VERSION)?;
             }
             let keep: HashSet<String> = scan.files.iter().map(|file| file.path.clone()).collect();
             let pruned = store.prune_indexed_files(&keep)?;
@@ -1188,5 +1225,165 @@ mod tests {
         disabled.automation.auto_refresh = false;
         let none = auto_refresh_project(&project, &disabled, &mut store, &redactor, true).unwrap();
         assert!(none.is_none());
+    }
+
+    #[test]
+    fn symbols_are_indexed_with_files_and_refreshed_incrementally() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("symbols");
+        fs::create_dir_all(&root).unwrap();
+        write(
+            &root,
+            "src/lib.rs",
+            "pub fn add(a: i32, b: i32) -> i32 { a + b }\n",
+        );
+        write(&root, "src/main.rs", "fn main() {}\n");
+        write(&root, "README.md", "# Guide\n\n## Setup\n");
+        write(&root, ".env", "SECRET_TOKEN=symbol-extractor-secret\n");
+
+        let project = ProjectPaths::new(&root);
+        let kerns = KernPaths::with_home(tmp.path().join("home"));
+        initialize_project(
+            &project,
+            &kerns,
+            &GlobalConfig::default(),
+            &InitOptions::default(),
+        )
+        .unwrap();
+        let config = ProjectConfig::load(&project.config).unwrap();
+        let mut store = Store::open(&project.db).unwrap();
+
+        assert_eq!(
+            store.get_meta(SYMBOLS_META_KEY).unwrap().as_deref(),
+            Some(SYMBOLS_VERSION)
+        );
+        let symbols = store.list_symbols().unwrap();
+        let pairs: Vec<(&str, &str)> = symbols
+            .iter()
+            .map(|symbol| (symbol.path.as_str(), symbol.name.as_str()))
+            .collect();
+        assert!(pairs.contains(&("src/lib.rs", "add")));
+        assert!(pairs.contains(&("src/main.rs", "main")));
+        assert!(pairs.contains(&("README.md", "Guide")));
+        assert!(pairs.contains(&("README.md", "Setup")));
+        assert!(!symbols.iter().any(|symbol| symbol.path == ".env"));
+        assert!(!symbols
+            .iter()
+            .any(|symbol| symbol.name.contains("SECRET_TOKEN")));
+
+        // Added file.
+        write(&root, "src/new.rs", "pub fn added_symbol() {}\n");
+        let report = refresh_project(&project, &config, &mut store).unwrap();
+        assert_eq!(report.added, 1);
+        assert!(store
+            .list_symbols()
+            .unwrap()
+            .iter()
+            .any(|symbol| symbol.path == "src/new.rs" && symbol.name == "added_symbol"));
+
+        // Changed file replaces its old symbols.
+        write(
+            &root,
+            "src/lib.rs",
+            "pub fn multiply(a: i32, b: i32) -> i32 { a * b }\n",
+        );
+        let report = refresh_project(&project, &config, &mut store).unwrap();
+        assert_eq!(report.updated, 1);
+        let symbols = store.list_symbols().unwrap();
+        assert!(!symbols
+            .iter()
+            .any(|symbol| symbol.path == "src/lib.rs" && symbol.name == "add"));
+        assert!(symbols
+            .iter()
+            .any(|symbol| symbol.path == "src/lib.rs" && symbol.name == "multiply"));
+
+        // Removed file drops its symbols.
+        fs::remove_file(root.join("src/new.rs")).unwrap();
+        let report = refresh_project(&project, &config, &mut store).unwrap();
+        assert_eq!(report.removed, 1);
+        assert!(!store
+            .list_symbols()
+            .unwrap()
+            .iter()
+            .any(|symbol| symbol.path == "src/new.rs"));
+        store.close().unwrap();
+    }
+
+    #[test]
+    fn symbols_backfill_once_on_missing_version_and_do_not_rescan_without_symbols() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("upgrade");
+        fs::create_dir_all(&root).unwrap();
+        write(&root, "src/lib.rs", "pub fn restored_symbol() {}\n");
+        write(&root, "README.md", "# Restored Heading\n");
+        let project = ProjectPaths::new(&root);
+        let kerns = KernPaths::with_home(tmp.path().join("home"));
+        initialize_project(
+            &project,
+            &kerns,
+            &GlobalConfig::default(),
+            &InitOptions::default(),
+        )
+        .unwrap();
+        let config = ProjectConfig::load(&project.config).unwrap();
+        let mut store = Store::open(&project.db).unwrap();
+
+        // Simulate an upgraded project: no symbol rows and an outdated version.
+        for symbol in store.list_symbols().unwrap() {
+            store.replace_symbols(&symbol.path, &[]).unwrap();
+        }
+        store.set_meta(SYMBOLS_META_KEY, "0").unwrap();
+        assert_eq!(store.count_symbols().unwrap(), 0);
+        let report = refresh_project(&project, &config, &mut store).unwrap();
+        assert_eq!(report.added, 0);
+        assert_eq!(
+            store.get_meta(SYMBOLS_META_KEY).unwrap().as_deref(),
+            Some(SYMBOLS_VERSION)
+        );
+        let names: Vec<String> = store
+            .list_symbols()
+            .unwrap()
+            .into_iter()
+            .map(|symbol| symbol.name)
+            .collect();
+        assert!(names.contains(&"restored_symbol".to_string()));
+        assert!(names.contains(&"Restored Heading".to_string()));
+        store.close().unwrap();
+
+        // A project with files but no extractable symbols records the version
+        // once, so later refreshes do not rescan unchanged files.
+        let empty_root = tmp.path().join("no-symbols");
+        fs::create_dir_all(&empty_root).unwrap();
+        write(&empty_root, "notes.txt", "plain prose only\n");
+        let empty_project = ProjectPaths::new(&empty_root);
+        initialize_project(
+            &empty_project,
+            &kerns,
+            &GlobalConfig::default(),
+            &InitOptions::default(),
+        )
+        .unwrap();
+        let empty_config = ProjectConfig::load(&empty_project.config).unwrap();
+        let mut empty_store = Store::open(&empty_project.db).unwrap();
+        assert_eq!(
+            empty_store.get_meta(SYMBOLS_META_KEY).unwrap().as_deref(),
+            Some(SYMBOLS_VERSION)
+        );
+        assert_eq!(empty_store.count_symbols().unwrap(), 0);
+        let sentinel = kern_storage::Symbol {
+            path: "notes.txt".into(),
+            name: "sentinel".into(),
+            kind: "function".into(),
+            line: 1,
+            terms: "sentinel notes txt".into(),
+        };
+        empty_store
+            .replace_symbols("notes.txt", &[sentinel])
+            .unwrap();
+        refresh_project(&empty_project, &empty_config, &mut empty_store).unwrap();
+        let symbols = empty_store.list_symbols().unwrap();
+        assert_eq!(symbols.len(), 1);
+        assert_eq!(symbols[0].name, "sentinel");
+        empty_store.close().unwrap();
     }
 }

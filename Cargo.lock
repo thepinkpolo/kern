@@ -510,8 +510,10 @@ name = "kern-context"
 version = "0.2.0"
 dependencies = [
  "kern-core",
+ "kern-project",
  "kern-security",
  "kern-storage",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",
@@ -599,6 +601,7 @@ dependencies = [
  "kern-core",
  "kern-security",
  "kern-storage",
+ "regex",
  "serde",
  "serde_json",
  "sha2",
